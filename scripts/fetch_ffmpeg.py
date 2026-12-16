@@ -26,14 +26,12 @@ _REQUIRED_MEMBERS = (
     ("LICENSE", Path("LICENSE")),
 )
 _REQUIRED_FILES = tuple(relative for _suffix, relative in _REQUIRED_MEMBERS)
+_INCOMPLETE_MARKER = ".incomplete"
 _USER_AGENT = "NinamanDownloaderSetup/1.0"
 _TIMEOUT_SECONDS = 60
 
 
-def is_ffmpeg_installed(destination: Path) -> bool:
-    """Return True only when all required FFmpeg files exist and are non-empty."""
-
-    destination = Path(destination)
+def _required_files_present(destination: Path) -> bool:
     for relative in _REQUIRED_FILES:
         path = destination / relative
         try:
@@ -42,6 +40,18 @@ def is_ffmpeg_installed(destination: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+def is_ffmpeg_installed(destination: Path) -> bool:
+    """Return True only when a complete, non-empty FFmpeg install is present."""
+
+    destination = Path(destination)
+    try:
+        if (destination / _INCOMPLETE_MARKER).exists():
+            return False
+    except OSError:
+        return False
+    return _required_files_present(destination)
 
 
 def verify_sha256(archive: Path, expected_hex: str) -> None:
@@ -73,6 +83,8 @@ def _find_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
                 match = info
                 break
         if match is not None:
+            if match.file_size <= 0:
+                raise RuntimeError(f"FFmpeg archive member is empty: {suffix}")
             found[suffix] = match
     missing = [suffix for suffix, _relative in _REQUIRED_MEMBERS if suffix not in found]
     if missing:
@@ -95,17 +107,44 @@ def _extract_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, target: Pat
             pass
 
 
+def _promote_staged(staging: Path, destination: Path) -> None:
+    """Move a complete staged extraction into destination with a retry marker."""
+
+    destination.mkdir(parents=True, exist_ok=True)
+    marker = destination / _INCOMPLETE_MARKER
+    marker.write_text("FFmpeg installation in progress\n", encoding="utf-8")
+    for relative in _REQUIRED_FILES:
+        source = staging / relative
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source, target)
+    if not _required_files_present(destination):
+        raise RuntimeError("FFmpeg installation is incomplete")
+    marker.unlink()
+
+
 def extract_ffmpeg_zip(archive: Path, destination: Path) -> Path:
-    """Extract ffmpeg.exe, ffprobe.exe and LICENSE from an FFmpeg zip archive."""
+    """Extract ffmpeg.exe, ffprobe.exe and LICENSE from an FFmpeg zip archive.
+
+    Files are unpacked into a fresh staging folder on the destination volume
+    and only promoted after every required file has been written. A marker
+    makes any interrupted promotion retryable instead of looking installed.
+    """
 
     archive = Path(archive)
     destination = Path(destination)
-    with zipfile.ZipFile(archive) as zf:
-        # Resolve and validate every member before writing anything.
-        members = _find_members(zf)
-        destination.mkdir(parents=True, exist_ok=True)
-        for suffix, relative in _REQUIRED_MEMBERS:
-            _extract_member(zf, members[suffix], destination / relative)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-staging-", dir=str(destination.parent)))
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            members = _find_members(zf)
+            for suffix, relative in _REQUIRED_MEMBERS:
+                _extract_member(zf, members[suffix], staging / relative)
+        if not _required_files_present(staging):
+            raise RuntimeError("FFmpeg archive did not contain usable files")
+        _promote_staged(staging, destination)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return destination
 
 
@@ -169,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
                 expected = fetch_sha256(FFMPEG_SHA256_URL)
                 verify_sha256(archive, expected)
                 extract_ffmpeg_zip(archive, destination)
+        if not is_ffmpeg_installed(destination):
+            raise RuntimeError("FFmpeg installation is incomplete")
     except Exception as exc:
         print(f"FFmpeg setup failed: {exc}", file=sys.stderr)
         return 1

@@ -132,8 +132,10 @@ setup.bat                  Windows clone setup wrapper
 build_installer.bat        Windows installer build wrapper
 scripts/
   setup.ps1                Creates .venv, installs requirements, fetches FFmpeg
+  setup_helpers.ps1        Finds a suitable Python 3.11+ interpreter
   fetch_ffmpeg.py          Downloads and verifies FFmpeg into vendor/ffmpeg
   build_installer.ps1      Builds the app and compiles the installer
+  build_helpers.ps1        Validates and downloads the WebView2 bootstrapper
 installer/
   NinamanDownloader.iss    Inno Setup script for the Windows installer
 NinamanDownloader.spec     PyInstaller spec (builds dist/NinamanDownloader.exe)
@@ -154,7 +156,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 114 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg discovery and local-bundle lookup, the FFmpeg fetch/extract helper, installer script contract checks, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 120 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg discovery and local-bundle lookup, the FFmpeg fetch/extract helper, Windows setup/build helper checks, installer script contract checks, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 

@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
+. (Join-Path $PSScriptRoot 'build_helpers.ps1')
+
 function Find-Iscc {
     $cmd = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
     if ($null -ne $cmd) { return $cmd.Source }
@@ -41,14 +43,10 @@ try {
 
     $wvDir = Join-Path $root 'vendor\webview2'
     $wvPath = Join-Path $wvDir 'MicrosoftEdgeWebview2Setup.exe'
-    if (-not (Test-Path -LiteralPath $wvPath) -or (Get-Item -LiteralPath $wvPath).Length -le 0) {
-        New-Item -ItemType Directory -Force -Path $wvDir | Out-Null
-        Write-Host 'Downloading Microsoft Edge WebView2 bootstrapper ...'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $wvPath
-        if (-not (Test-Path -LiteralPath $wvPath) -or (Get-Item -LiteralPath $wvPath).Length -le 0) {
-            throw 'The WebView2 bootstrapper download failed.'
-        }
+    Write-Host 'Checking Microsoft Edge WebView2 bootstrapper ...'
+    Get-WebView2Bootstrapper -Path $wvPath
+    if (-not (Test-WebView2Bootstrapper -Path $wvPath)) {
+        throw 'The WebView2 bootstrapper is missing or invalid.'
     }
 
     $iscc = Find-Iscc
