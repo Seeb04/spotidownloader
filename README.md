@@ -45,7 +45,7 @@ python app.py --verbose        # print internal request logs
 
 ## Using the app
 
-1. Paste a link or click **Paste** to read the clipboard. Press **Inspect** (or Enter).
+1. Paste a link or click **Paste** to read the clipboard. Press **Inspect** (or Enter). The **Supported sites** dropdown in the Link panel lists popular supported services; yt-dlp covers thousands more.
 2. For non-Spotify links choose **Audio** or **Video**. Spotify links are audio only.
 3. Choose an audio format (`MP3`, `M4A`, `FLAC`, `WAV`, `Opus`, `OGG`) or a video quality (`Best available` down to `360p`).
 4. Check the destination folder, or click **Browse…** to pick one. The currently selected output folder is always shown in the **Output folder** row under the header, with an **Open folder** button beside it.
@@ -127,7 +127,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 93 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 94 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 

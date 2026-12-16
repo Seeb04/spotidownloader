@@ -54,6 +54,8 @@ class UiContractTests(unittest.TestCase):
             "<span>Open folder</span>",
             '<span class="output-folder-label">Output folder</span>',
             'id="output-folder-path"',
+            'id="sites-dropdown"',
+            "<span>Supported sites</span>",
         ]
         for phrase in required_html:
             with self.subTest(phrase=phrase):
@@ -61,6 +63,20 @@ class UiContractTests(unittest.TestCase):
         self.assertIn("Spotify links are audio only.", self.js)
         self.assertIn("Download complete.", self.js)
         self.assertIn("No link", self.html)
+
+    def test_supported_sites_dropdown_lists_services(self):
+        sites = [
+            "Spotify", "YouTube", "Instagram", "X (Twitter)", "TikTok", "SoundCloud", "Vimeo",
+            "Bandcamp", "Dailymotion", "Twitch", "Facebook", "Reddit", "Pinterest", "Snapchat",
+            "LinkedIn", "Bilibili", "Niconico", "Mixcloud", "Audiomack", "Internet Archive", "TED",
+            "Streamable", "Rumble", "Kick",
+        ]
+        for site in sites:
+            with self.subTest(site=site):
+                self.assertIn(f"<li>{site}</li>", self.html)
+        self.assertIn("Plus thousands more via yt-dlp.", self.html)
+        self.assertIn("sites-toggle .chevron", self.css)
+        self.assertIn("sitesDropdown", self.js)
 
     def test_browser_only_and_removed_dom_is_gone(self):
         removed_ids = ["goodbye", "tool-chips", "quit-btn", "footer-version", "clear-url-btn", "url-hint", "change-link-btn", "download-note", "job-open-folder", "log-count", "app-shell"]

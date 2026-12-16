@@ -88,7 +88,7 @@
     "stat-speed", "stat-eta", "job-tracks", "tracks-count", "job-track-list", "job-error", "job-error-title",
     "job-error-message", "job-error-hint", "job-error-detail", "job-error-raw", "job-actions", "cancel-btn",
     "open-folder-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "history-empty",
-    "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path"
+    "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path", "sites-dropdown"
   ];
 
   function cacheElements() {
@@ -1666,8 +1666,20 @@
       }
     });
 
+    document.addEventListener("click", (event) => {
+      if (el.sitesDropdown.open && !el.sitesDropdown.contains(event.target)) {
+        el.sitesDropdown.removeAttribute("open");
+      }
+    });
+
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !el.linkAlert.hidden) hideLinkAlert();
+      if (event.key !== "Escape") return;
+      if (el.sitesDropdown.open) {
+        el.sitesDropdown.removeAttribute("open");
+        const summary = el.sitesDropdown.querySelector("summary");
+        if (summary) summary.focus();
+      }
+      if (!el.linkAlert.hidden) hideLinkAlert();
     });
   }
 

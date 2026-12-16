@@ -49,7 +49,44 @@
     <main class="layout">
       <section class="workspace" aria-label="Download setup">
         <form class="link-panel" id="link-form" novalidate autocomplete="off">
-          <label class="link-label" for="url-input">Link</label>
+          <div class="link-panel-head">
+            <label class="link-label" for="url-input">Link</label>
+            <details class="sites-dropdown" id="sites-dropdown">
+              <summary class="sites-toggle">
+                <span>Supported sites</span>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+              </summary>
+              <div class="sites-popover" role="region" aria-label="Supported sites">
+                <ul class="sites-list">
+                  <li>Spotify</li>
+                  <li>YouTube</li>
+                  <li>Instagram</li>
+                  <li>X (Twitter)</li>
+                  <li>TikTok</li>
+                  <li>SoundCloud</li>
+                  <li>Vimeo</li>
+                  <li>Bandcamp</li>
+                  <li>Dailymotion</li>
+                  <li>Twitch</li>
+                  <li>Facebook</li>
+                  <li>Reddit</li>
+                  <li>Pinterest</li>
+                  <li>Snapchat</li>
+                  <li>LinkedIn</li>
+                  <li>Bilibili</li>
+                  <li>Niconico</li>
+                  <li>Mixcloud</li>
+                  <li>Audiomack</li>
+                  <li>Internet Archive</li>
+                  <li>TED</li>
+                  <li>Streamable</li>
+                  <li>Rumble</li>
+                  <li>Kick</li>
+                </ul>
+                <p class="sites-more">Plus thousands more via yt-dlp.</p>
+              </div>
+            </details>
+          </div>
           <div class="link-row">
             <div class="url-field">
               <svg class="icon url-icon" aria-hidden="true"><use href="#i-link"></use></svg>
