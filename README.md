@@ -1,0 +1,150 @@
+﻿# Ninaman Downloader
+
+A desktop app for Windows, macOS and Linux that downloads audio and video from Spotify, YouTube, SoundCloud, Vimeo and the other sites yt-dlp supports. It opens in its own window, shows live progress for every download, and names every downloaded file with the prefix `NinamanInititated`.
+
+![Ninaman Downloader main window](docs/screenshots/home.jpg)
+
+| Link preview | Download in progress |
+| --- | --- |
+| ![Preview](docs/screenshots/preview.jpg) | ![Progress](docs/screenshots/progress.jpg) |
+
+## Requirements
+
+- Python 3.11 or newer.
+- `yt-dlp`, `spotDL` and `pywebview` (installed from `requirements.txt`).
+- **FFmpeg and ffprobe** on your `PATH`, used for merging, converting and tagging.
+  - Windows: `winget install Gyan.FFmpeg`
+  - macOS: `brew install ffmpeg`
+  - Linux: install `ffmpeg` from your package manager.
+- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10).
+
+## Run it
+
+The project `.venv` is ready to use (Python 3.11 with `yt-dlp`, `spotDL`, `pywebview` and all dependencies installed):
+
+```powershell
+.venv\Scripts\python.exe app.py
+```
+
+Or use your normal Python after installing the requirements:
+
+```powershell
+python -m pip install -r requirements.txt
+python app.py
+```
+
+`app.py` opens a native window titled **Ninaman Downloader**. It does not open a browser tab. Closing the window cancels any running download, stops the local background server and exits the app.
+
+Optional arguments:
+
+```powershell
+python app.py --version
+python app.py --port 8765      # pin the internal local port
+python app.py --verbose        # print internal request logs
+```
+
+## Using the app
+
+1. Paste a link or click **Paste** to read the clipboard. Press **Inspect** (or Enter).
+2. For non-Spotify links choose **Audio** or **Video**. Spotify links are audio only.
+3. Choose an audio format (`MP3`, `M4A`, `FLAC`, `WAV`, `Opus`, `OGG`) or a video quality (`Best available` down to `360p`).
+4. Check the destination folder, or click **Browse…** to pick one. The currently selected output folder is always shown in the **Output folder** row under the header, with an **Open folder** button beside it.
+5. Click **Download**. The Download panel shows the stage, percentage, speed, time left and, for playlists, the state of each track.
+6. When it finishes, click **Open folder** to reveal the saved file. Failed or cancelled jobs can be retried or dismissed.
+
+### File naming
+
+Every downloaded media file begins with `NinamanInititated`:
+
+- YouTube and other yt-dlp sources: `NinamanInititated - <title>.<ext>`
+- Spotify tracks and playlists: `NinamanInititated - <artists> - <title>.<ext>`
+
+The prefix is applied in the download engine's output template, so it covers single tracks, videos and playlists.
+
+### Metadata and cover art
+
+Metadata is embedded into every downloaded file where the container supports it:
+
+- **YouTube and other yt-dlp sources:** title, artist/uploader, album, date, genre and other available fields are written into MP3, M4A, FLAC, OGG, Opus, WAV and MP4 files. Cover art is embedded in MP3, M4A, FLAC, OGG, Opus and MP4. WAV gets ID3 text tags (title, artist, date and so on).
+- **Spotify:** title, artists, album, release date, track/disc numbers, genre and cover art are written into MP3, M4A, FLAC, OGG, Opus and WAV where supported. Because Spotify's embed page does not include each track's album name or per-track album art in playlists, Ninaman Downloader looks those up in the public iTunes Search API and embeds the resulting artwork itself. If iTunes is unavailable, it falls back to the Spotify embed metadata and cover where reachable.
+- The cover image is embedded after conversion with mutagen, so it is separate from the audio source. Existing Spotify files are reused instead of downloaded again, and their cover art is still embedded or refreshed.
+
+### Stages
+
+| Source | Stages | What happens |
+| --- | --- | --- |
+| yt-dlp single item | Fetch → Download → Decode → Finish | Resolve formats, download video/audio, merge or convert with FFmpeg, tag, save. |
+| yt-dlp playlist | Fetch → Download → Finish | Each item moves through downloading, decoding and saving in the track list. |
+| Spotify track | Fetch → Match → Download → Decode → Finish | Read the Spotify embed page, pick the best YouTube match, download, convert, tag. |
+| Spotify album / playlist / artist | Fetch → Match → Download → Finish | Match all tracks first, then download and save them one at a time. |
+
+While FFmpeg runs without byte counts, the bar shows a striped purple animation. Failed steps keep the raw error under **Technical detail** and in the **Log**.
+
+## Errors and limits
+
+- Missing FFmpeg, private/age-restricted/region-blocked/removed media, network failures, rate limits, disk-full, locked files and unwritable folders each produce a plain title, an explanation and a suggested fix.
+- Spotify audio is matched from YouTube, preferring the artist's official channel or auto-generated Topic audio, then scoring title similarity, duration and popularity.
+- If Spotify's image CDN is unavailable, the preview uses a plain initials tile. Downloads still try the iTunes Search API for album names and cover art; if neither artwork source can be reached, the file is saved with its text tags and without embedded art.
+- One download runs at a time.
+- Private, age-restricted, members-only and DRM-protected media are not supported. Only download content you have the right to save.
+
+## Development
+
+```text
+app.py                     Launcher (python app.py)
+cadence/
+  desktop.py               pywebview native window, server thread and shutdown lifecycle
+  cli.py                   Arguments and startup errors
+  server.py                Local loopback HTTP server (127.0.0.1 only), API and static assets
+  jobs.py                  Job lifecycle, thread-safe state, progress context, history
+  downloader.py            yt-dlp and spotDL engines, inspection, filename prefix, cleanup
+  metadata.py              iTunes metadata enrichment and mutagen cover/tag embedding
+  spotify.py               Spotify embed reader and spotDL Song builder
+  system.py                Folder picker and reveal in Explorer/Finder
+  config.py                Destination folder and recent history
+  errors.py                AppError and friendly error classification
+  utils.py                 URL normalisation, source detection, formatting
+  web/
+    index.html             Window markup
+    styles.css             Neutral dark theme with purple accent
+    app.js                 Frontend state, polling, rendering, keyboard support
+    favicon.svg
+tests/                     Offline tests
+docs/screenshots/          Screenshots used in this README
+NinamanDownloader.spec     PyInstaller spec (builds dist/NinamanDownloader.exe)
+pyproject.toml             Dependencies and console script
+requirements.txt           Runtime dependencies
+```
+
+Settings and history are stored in `%APPDATA%\Cadence\config.json` on Windows and `~/.config/cadence/config.json` elsewhere. The internal package name and config folder remain `cadence`/`Cadence` so existing settings continue to work. Set `CADENCE_CONFIG_DIR` and `CADENCE_OUTPUT_DIR` to override them.
+
+## Tests
+
+The offline suite uses only the standard library and needs no internet connection:
+
+```powershell
+python -m unittest discover -s tests -t .
+.venv\Scripts\python.exe -m unittest discover -s tests -t .
+```
+
+The 93 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+
+Live checks performed for this release:
+
+- YouTube audio (MP3, OGG, WAV) and video (MP4) downloads, verifying embedded tags and cover art.
+- Spotify track downloads to MP3, M4A, FLAC, OGG, Opus and WAV, verifying album/date/track/genre tags and embedded cover art.
+- Multi-track Spotify cancellation and 182-item YouTube playlist cancellation with temporary-file cleanup.
+- Real desktop window launch from `.venv`, native window close and clean exit with the internal port released.
+- Playwright checks at desktop, tablet and mobile widths, including error, destination, cancel, retry and dismiss flows.
+- PyInstaller build (verified before build artifacts were removed for Git): native launch, YouTube/Spotify downloads with the filename prefix and metadata, and clean window-close exit.
+
+## Packaging
+
+The PyInstaller spec bundles the web assets, yt-dlp, spotDL, pykakasi dictionaries, ytmusicapi locales, pywebview, pythonnet, clr_loader and the WebView2 loader DLLs.
+
+```powershell
+python -m pip install pyinstaller
+pyinstaller NinamanDownloader.spec --noconfirm
+```
+
+The build takes a few minutes and writes `dist\NinamanDownloader.exe`. Build outputs (`build/`, `dist/`) are ignored by Git. Use the window close button to exit the packaged app; closing cancels any running download.

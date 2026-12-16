@@ -1,0 +1,625 @@
+"""Job lifecycle, thread-safe state and progress context for download engines."""
+
+from __future__ import annotations
+
+import copy
+import tempfile
+import threading
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from . import __version__
+from .config import ConfigStore
+from .downloader import peek_inspect_cache, run_job, seed_from_inspect
+from .errors import AppError, DownloadCancelled, classify_exception
+from .utils import (
+    AUDIO_FORMATS,
+    VIDEO_QUALITIES,
+    format_count,
+    is_spotify_url,
+    normalize_url,
+    now_iso,
+    spotify_link_info,
+    truncate,
+)
+
+_UNSET = object()
+_MAX_JOBS_IN_MEMORY = 25
+_MAX_LOGS = 400
+_ACTIVE_STATUSES = ("queued", "running")
+
+
+def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
+    return max(low, min(high, value))
+
+
+def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
+    candidate = (raw if isinstance(raw, str) and raw.strip() else fallback).strip()
+    if not candidate:
+        raise AppError(
+            "INVALID_OUTPUT_DIR",
+            "Choose a destination folder",
+            "The destination folder is empty.",
+            "Pick a folder such as Downloads or Music, then try again.",
+        )
+    path = Path(candidate).expanduser()
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        payload = classify_exception(exc, context="download")
+        raise AppError(
+            "OUTPUT_UNAVAILABLE",
+            "Can't use that destination folder",
+            "Ninaman Downloader couldn't create or open the folder you chose.",
+            "Pick an existing folder such as Downloads or Music. If it's on a removable drive, make sure the drive is connected.",
+            detail=payload.get("detail") or str(exc),
+            status=400,
+        ) from exc
+    if not path.is_dir():
+        raise AppError(
+            "OUTPUT_NOT_A_FOLDER",
+            "That destination isn't a folder",
+            "Ninaman Downloader needs a folder to save downloads into, but that path is a file.",
+            "Choose a folder such as Downloads or Music.",
+            status=400,
+        )
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".cadence-write-check-", dir=str(path), delete=True) as probe:
+            probe.write(b"ok")
+    except Exception as exc:
+        payload = classify_exception(exc, context="download")
+        raise AppError(
+            "OUTPUT_NOT_WRITABLE",
+            "Ninaman Downloader can't save to that folder",
+            "Windows didn't let Ninaman Downloader create files in the destination folder.",
+            "Choose a folder inside your Downloads or Music library, or check the folder's permissions.",
+            detail=payload.get("detail") or str(exc),
+            status=400,
+        ) from exc
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
+class JobContext:
+    """The narrow interface download engines use to report progress."""
+
+    def __init__(self, manager: "JobManager", job_id: str, cancel_event: threading.Event) -> None:
+        self._manager = manager
+        self.job_id = job_id
+        self._cancel_event = cancel_event
+
+    @property
+    def job(self) -> dict[str, Any]:
+        return self._manager._jobs[self.job_id]
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def check_cancelled(self) -> None:
+        if self.cancelled:
+            raise DownloadCancelled()
+
+    def log(self, level: str, message: str) -> None:
+        self._manager._log(self.job_id, level, message)
+
+    def configure_stages(self, stages: list[dict[str, str]]) -> None:
+        self._manager._configure_stages(self.job_id, stages)
+
+    def set_stage(self, stage: str, progress: float, message: str, detail: str = "", *, indeterminate: bool = False) -> None:
+        self._manager._set_stage(self.job_id, stage, progress, message, detail, indeterminate)
+
+    def set_fields(self, **fields: Any) -> None:
+        self._manager._set_fields(self.job_id, **fields)
+
+    def set_context(self, *, current_item: Any = _UNSET, total_items: Any = _UNSET) -> None:
+        self._manager._set_context(self.job_id, current_item=current_item, total_items=total_items)
+
+    def set_items(self, items: list[dict[str, Any]], *, total_items: Any = _UNSET, current_item: Any = _UNSET) -> None:
+        self._manager._set_items(self.job_id, items, total_items=total_items, current_item=current_item)
+
+    def update_item(self, index: int, **fields: Any) -> None:
+        self._manager._update_item(self.job_id, index, **fields)
+
+    def set_transfer(self, downloaded: float | None, total: float | None, speed: float | None, eta: float | None) -> None:
+        self._manager._set_transfer(self.job_id, downloaded, total, speed, eta)
+
+    def add_file(self, path: str) -> None:
+        self._manager._add_file(self.job_id, path)
+
+
+class JobManager:
+    def __init__(self, store: ConfigStore, runner: Callable[[JobContext, dict[str, Any]], Any] | None = None) -> None:
+        self.store = store
+        self._runner = runner or run_job
+        self._lock = threading.RLock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._logs: dict[str, list[dict[str, Any]]] = {}
+        self._log_seq: dict[str, int] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._active_id: str | None = None
+        self._thread: threading.Thread | None = None
+
+    # ── Settings helpers ────────────────────────────────────────────────────
+
+    def set_output_dir(self, raw: str) -> str:
+        path = _prepare_output_dir(raw, self.store.get_output_dir())
+        return self.store.set_output_dir(str(path))
+
+    def active_job_id(self) -> str | None:
+        with self._lock:
+            return self._active_id
+
+    def settings_payload(self) -> dict[str, Any]:
+        with self._lock:
+            active = self._active_id
+        return {
+            "output_dir": self.store.get_output_dir(),
+            "active_job_id": active,
+            "recent": self.store.recent(),
+            "version": __version__,
+        }
+
+    # ── Queries ──────────────────────────────────────────────────────────────
+
+    def snapshot(self, job_id: str, after: int | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            copied_job = copy.deepcopy(job)
+            log_list = self._logs.get(job_id, [])
+            if after is None:
+                logs = copy.deepcopy(log_list)
+                next_after = logs[-1]["seq"] if logs else 0
+            else:
+                logs = [copy.deepcopy(entry) for entry in log_list if entry["seq"] > after]
+                next_after = logs[-1]["seq"] if logs else after
+            return {"job": copied_job, "logs": logs, "next_after": next_after}
+
+    def get_job(self, job_id: str, after: int | None = 0) -> dict[str, Any] | None:
+        return self.snapshot(job_id, after=after)
+
+    def get_logs(self, job_id: str) -> list[dict[str, Any]] | None:
+        with self._lock:
+            if job_id not in self._jobs:
+                return None
+            return copy.deepcopy(self._logs.get(job_id, []))
+
+    # ── Creating and cancelling jobs ─────────────────────────────────────────
+
+    def create_job(self, *, url: str, mode: str = "video", format: str = "mp3", quality: str = "Best", output_dir: str | None = None) -> dict[str, Any]:
+        norm = normalize_url(url)
+        spotify = is_spotify_url(norm)
+        if spotify:
+            # Validate the Spotify link shape before creating anything.
+            spotify_link_info(norm)
+
+        mode_value = str(mode or "video").lower()
+        if mode_value not in ("audio", "video"):
+            raise AppError("INVALID_OPTIONS", "That download mode isn't available", "Ninaman Downloader can save either audio or video.", "Choose Audio or Video and try again.")
+        if spotify:
+            mode_value = "audio"
+
+        fmt_value = str(format or "mp3").lower()
+        if mode_value == "audio":
+            if fmt_value not in AUDIO_FORMATS:
+                raise AppError(
+                    "INVALID_FORMAT",
+                    "That audio format isn't supported",
+                    f"Ninaman Downloader can save audio as {', '.join(name.upper() for name in AUDIO_FORMATS)}.",
+                    "Pick one of the listed formats and try again.",
+                )
+        else:
+            fmt_value = "mp4"
+
+        quality_value = str(quality or "Best")
+        if mode_value == "video":
+            if quality_value not in VIDEO_QUALITIES:
+                raise AppError(
+                    "INVALID_QUALITY",
+                    "That video quality isn't available",
+                    "Ninaman Downloader can save Best, 2160p, 1440p, 1080p, 720p, 480p or 360p video.",
+                    "Pick one of the listed qualities and try again.",
+                )
+        else:
+            quality_value = None
+
+        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
+        inspect_info = peek_inspect_cache(norm)
+
+        with self._lock:
+            if self._active_id and self._jobs.get(self._active_id, {}).get("status") in _ACTIVE_STATUSES:
+                raise AppError(
+                    "JOB_ACTIVE",
+                    "A download is already running",
+                    "Ninaman Downloader handles one download at a time so files and progress stay predictable.",
+                    "Wait for the current download to finish, or cancel it first, then start this one.",
+                    status=409,
+                )
+
+            seeded = seed_from_inspect(inspect_info, norm, mode_value, fmt_value, quality_value or "Best", str(out_path))
+            job_id = uuid.uuid4().hex[:12]
+            created = now_iso()
+            stages = seeded["stages"]
+            job: dict[str, Any] = {
+                "id": job_id,
+                "url": norm,
+                "source": seeded["source"],
+                "source_label": seeded["source_label"],
+                "kind": seeded["kind"],
+                "title": seeded["title"],
+                "creator": seeded["creator"],
+                "thumbnail_url": seeded["thumbnail_url"],
+                "mode": mode_value,
+                "format": fmt_value,
+                "quality": quality_value,
+                "output_dir": str(out_path),
+                "status": "queued",
+                "stage": stages[0]["key"] if stages else "fetching",
+                "stages": copy.deepcopy(stages),
+                "progress": 0.0,
+                "indeterminate": False,
+                "message": "Starting download",
+                "detail": "Getting things ready…",
+                "bytes_downloaded": None,
+                "bytes_total": None,
+                "speed": None,
+                "eta": None,
+                "current_item": 0,
+                "total_items": int(seeded.get("total_items") or 1),
+                "items": copy.deepcopy(seeded.get("items") or []),
+                "files": [],
+                "error": None,
+                "cancel_requested": False,
+                "created_at": created,
+                "started_at": None,
+                "finished_at": None,
+            }
+
+            self._jobs[job_id] = job
+            self._logs[job_id] = []
+            self._log_seq[job_id] = 0
+            cancel_event = threading.Event()
+            self._cancel_events[job_id] = cancel_event
+            self._active_id = job_id
+            self._prune_locked(keep_id=job_id)
+
+            ctx = JobContext(self, job_id, cancel_event)
+            engine_opts = {
+                "url": norm,
+                "source": job["source"],
+                "mode": mode_value,
+                "format": fmt_value,
+                "quality": quality_value,
+                "output_dir": str(out_path),
+                "kind": job["kind"],
+                "item_count": job["total_items"],
+            }
+            thread = threading.Thread(target=self._run_job, args=(job_id, ctx, engine_opts), daemon=True, name=f"cadence-job-{job_id}")
+            self._thread = thread
+            thread.start()
+            return copy.deepcopy(job)
+
+    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            event = self._cancel_events.get(job_id)
+            if job["status"] in _ACTIVE_STATUSES and not job["cancel_requested"]:
+                job["cancel_requested"] = True
+                job["message"] = "Canceling…"
+                job["detail"] = "Stopping the current task. This can take a moment."
+                self._log_locked(job_id, "warn", "Cancel requested")
+            snapshot = self.snapshot(job_id, after=None)
+            if event is not None:
+                event.set()
+            return snapshot["job"] if snapshot else copy.deepcopy(job)
+
+    def shutdown(self) -> None:
+        """Ask any running job to stop (used when the app quits)."""
+
+        with self._lock:
+            ids = list(self._cancel_events)
+        for job_id in ids:
+            event = self._cancel_events.get(job_id)
+            if event is not None:
+                event.set()
+
+    # ── Worker thread ─────────────────────────────────────────────────────────
+
+    def _run_job(self, job_id: str, ctx: JobContext, opts: dict[str, Any]) -> None:
+        with self._lock:
+            job = self._jobs[job_id]
+            job["status"] = "running"
+            job["started_at"] = now_iso()
+            job["message"] = "Starting download"
+            job["detail"] = "Getting things ready…"
+        try:
+            result = self._runner(ctx, opts)
+            with self._lock:
+                job = self._jobs[job_id]
+                files = list(job.get("files") or [])
+                if not files:
+                    raise AppError(
+                        "NO_FILE_SAVED",
+                        "The download finished without a file",
+                        "The downloader reported success, but no saved file was reported.",
+                        "Check the destination folder. If nothing is there, try again.",
+                        status=500,
+                    )
+                out_dir = job["output_dir"]
+                if len(files) == 1:
+                    detail = f"{truncate(Path(files[0]).name, 54)} · {out_dir}"
+                else:
+                    detail = f"{format_count(len(files))} files saved to {out_dir}"
+                job["status"] = "completed"
+                job["progress"] = 100.0
+                job["indeterminate"] = False
+                job["message"] = "Download complete"
+                job["detail"] = detail
+                job["finished_at"] = now_iso()
+                job["cancel_requested"] = False
+                job["error"] = None
+                job["bytes_downloaded"] = None
+                job["bytes_total"] = None
+                job["speed"] = None
+                job["eta"] = None
+                # Any unfinished preview rows should not linger as "Waiting".
+                for item in job.get("items", []):
+                    if item.get("status") not in ("done", "skipped"):
+                        item["status"] = "done"
+                        item["status_label"] = "Saved"
+                        item["progress"] = 100.0
+                self._log_locked(job_id, "success", f"Finished: {detail}")
+                self._record_recent_locked(job)
+        except DownloadCancelled:
+            with self._lock:
+                job = self._jobs[job_id]
+                job["status"] = "canceled"
+                job["indeterminate"] = False
+                job["message"] = "Download canceled"
+                already_saved = list(job.get("files") or [])
+                job["detail"] = (
+                    "Stopped early. Files already finished are still in your folder."
+                    if already_saved
+                    else "Stopped before anything was saved."
+                )
+                job["finished_at"] = now_iso()
+                job["cancel_requested"] = False
+                job["speed"] = None
+                job["eta"] = None
+                job["error"] = None
+                job["bytes_downloaded"] = None
+                job["bytes_total"] = None
+                for item in job.get("items", []):
+                    if item.get("status") in ("downloading", "decoding", "finishing", "matching", "matched"):
+                        item["status"] = "canceled"
+                        item["status_label"] = "Canceled"
+                self._log_locked(job_id, "warn", "Download canceled")
+        except AppError as exc:
+            self._fail_job(job_id, exc.to_dict())
+        except Exception as exc:  # unexpected bug: still give the person a clear message
+            traceback.print_exc()
+            self._fail_job(job_id, classify_exception(exc, context="download"))
+        finally:
+            with self._lock:
+                if self._active_id == job_id:
+                    self._active_id = None
+                self._thread = None
+
+    def _fail_job(self, job_id: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            job = self._jobs[job_id]
+            job["status"] = "failed"
+            job["indeterminate"] = False
+            job["message"] = payload.get("title") or "The download didn't finish"
+            job["detail"] = payload.get("message") or ""
+            job["error"] = payload
+            job["finished_at"] = now_iso()
+            job["cancel_requested"] = False
+            job["speed"] = None
+            job["eta"] = None
+            job["bytes_downloaded"] = None
+            job["bytes_total"] = None
+            for item in job.get("items", []):
+                if item.get("status") in ("downloading", "decoding", "finishing", "matching"):
+                    item["status"] = "error"
+                    item["status_label"] = "Failed"
+            self._log_locked(job_id, "error", f"{job['message']}: {job['detail']}".strip(" —"))
+            if payload.get("detail"):
+                self._log_locked(job_id, "warn", f"Technical detail: {payload['detail']}")
+            self._record_recent_locked(job)
+
+    def _record_recent_locked(self, job: dict[str, Any]) -> None:
+        summary_keys = (
+            "id", "url", "source", "source_label", "kind", "title", "creator", "thumbnail_url",
+            "mode", "format", "quality", "output_dir", "status", "progress", "files", "error",
+            "created_at", "started_at", "finished_at", "total_items",
+        )
+        summary = {key: copy.deepcopy(job.get(key)) for key in summary_keys}
+        summary["created_at"] = job.get("created_at")
+        self.store.add_recent(summary)
+
+    def _prune_locked(self, keep_id: str | None = None) -> None:
+        if len(self._jobs) <= _MAX_JOBS_IN_MEMORY:
+            return
+        active = self._active_id
+        removable = [
+            job_id
+            for job_id, job in self._jobs.items()
+            if job_id not in (active, keep_id) and job.get("status") not in _ACTIVE_STATUSES
+        ]
+        removable.sort(key=lambda job_id: self._jobs[job_id].get("created_at") or "")
+        while len(self._jobs) > _MAX_JOBS_IN_MEMORY and removable:
+            old = removable.pop(0)
+            self._jobs.pop(old, None)
+            self._logs.pop(old, None)
+            self._log_seq.pop(old, None)
+            self._cancel_events.pop(old, None)
+
+    # ── Context mutation methods (all called with or without the lock) ────────
+
+    def _log(self, job_id: str, level: str, message: str) -> None:
+        with self._lock:
+            self._log_locked(job_id, level, message)
+
+    def _log_locked(self, job_id: str, level: str, message: str) -> None:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return
+        entries = self._logs.setdefault(job_id, [])
+        seq = self._log_seq.get(job_id, 0) + 1
+        self._log_seq[job_id] = seq
+        text = str(message or "").strip()
+        if not text:
+            return
+        if len(text) > 600:
+            text = text[:597].rstrip() + "…"
+        entries.append({"seq": seq, "time": now_iso(), "level": level if level in ("info", "success", "warn", "error") else "info", "message": text})
+        if len(entries) > _MAX_LOGS:
+            del entries[: len(entries) - _MAX_LOGS]
+
+    def _configure_stages(self, job_id: str, stages: list[dict[str, str]]) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            cleaned = [{"key": str(stage.get("key")), "label": str(stage.get("label"))} for stage in stages if isinstance(stage, dict) and stage.get("key")]
+            if not cleaned:
+                return
+            job["stages"] = cleaned
+            keys = {stage["key"] for stage in cleaned}
+            if job.get("stage") not in keys:
+                job["stage"] = cleaned[0]["key"]
+
+    def _set_stage(self, job_id: str, stage: str, progress: float, message: str, detail: str, indeterminate: bool) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            try:
+                value = float(progress)
+            except (TypeError, ValueError):
+                value = float(job.get("progress") or 0.0)
+            stages = job.get("stages") or []
+            if stages and stage not in {item["key"] for item in stages}:
+                # Never point at a stage that isn't in the current tracker.
+                current_keys = [item["key"] for item in stages]
+                if job.get("stage") in current_keys:
+                    stage = job["stage"]
+                else:
+                    stage = current_keys[0]
+            job["stage"] = stage
+            value = _clamp(value, 0.0, 99.5)
+            if job.get("status") == "running":
+                value = max(float(job.get("progress") or 0.0), value)
+            job["progress"] = round(value, 1)
+            if not job.get("cancel_requested"):
+                job["message"] = str(message or job.get("message") or "")
+                job["detail"] = str(detail or "")
+                job["indeterminate"] = bool(indeterminate)
+
+    def _set_fields(self, job_id: str, **fields: Any) -> None:
+        allowed = {"title", "creator", "thumbnail_url", "kind", "source", "source_label"}
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            for key, value in fields.items():
+                if key in allowed and value is not None:
+                    job[key] = value
+
+    def _set_context(self, job_id: str, *, current_item: Any = _UNSET, total_items: Any = _UNSET) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            if current_item is not _UNSET and current_item is not None:
+                job["current_item"] = max(0, int(current_item))
+            if total_items is not _UNSET and total_items is not None:
+                job["total_items"] = max(1, int(total_items))
+
+    def _set_items(self, job_id: str, items: list[dict[str, Any]], *, total_items: Any = _UNSET, current_item: Any = _UNSET) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            cleaned: list[dict[str, Any]] = []
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                entry = {
+                    "index": index,
+                    "title": str(item.get("title") or f"Track {index + 1}"),
+                    "subtitle": str(item.get("subtitle") or ""),
+                    "duration": item.get("duration"),
+                    "status": str(item.get("status") or "pending"),
+                    "status_label": str(item.get("status_label") or "Waiting"),
+                    "progress": _clamp(float(item.get("progress") or 0.0)),
+                }
+                cleaned.append(entry)
+            job["items"] = cleaned
+            if total_items is not _UNSET and total_items is not None:
+                job["total_items"] = max(1, int(total_items), len(cleaned))
+            if current_item is not _UNSET and current_item is not None:
+                job["current_item"] = max(0, int(current_item))
+
+    def _update_item(self, job_id: str, index: int, **fields: Any) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            index = max(0, int(index))
+            items: list[dict[str, Any]] = job.setdefault("items", [])
+            while len(items) <= index:
+                pos = len(items)
+                items.append(
+                    {
+                        "index": pos,
+                        "title": f"Track {pos + 1}",
+                        "subtitle": "",
+                        "duration": None,
+                        "status": "pending",
+                        "status_label": "Waiting",
+                        "progress": 0.0,
+                    }
+                )
+            item = items[index]
+            for key, value in fields.items():
+                if key == "progress" and value is not None:
+                    try:
+                        numeric = _clamp(float(value))
+                    except (TypeError, ValueError):
+                        continue
+                    item["progress"] = round(max(float(item.get("progress") or 0.0), numeric), 1)
+                elif key in ("title", "subtitle", "status", "status_label", "duration") and value is not None:
+                    item[key] = value
+            item["index"] = index
+            if index >= int(job.get("total_items") or 1):
+                job["total_items"] = index + 1
+
+    def _set_transfer(self, job_id: str, downloaded: float | None, total: float | None, speed: float | None, eta: float | None) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            job["bytes_downloaded"] = float(downloaded) if downloaded is not None else None
+            job["bytes_total"] = float(total) if total is not None else None
+            job["speed"] = float(speed) if speed is not None else None
+            job["eta"] = float(eta) if eta is not None else None
+
+    def _add_file(self, job_id: str, path: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            files = job.setdefault("files", [])
+            text = str(path)
+            if text and text not in files:
+                files.append(text)

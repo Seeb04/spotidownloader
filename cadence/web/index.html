@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0B0D">
+  <meta name="description" content="Download audio and video from Spotify, YouTube, and other sites.">
+  <title>Ninaman Downloader</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#url-input">Skip to the link box</a>
+
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.5a4.2 4.2 0 0 0 6 .3l3-3a4.2 4.2 0 0 0-6-6l-1.4 1.4"/><path d="M14 10.5a4.2 4.2 0 0 0-6-.3l-3 3a4.2 4.2 0 0 0 6 6l1.4-1.4"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="4" width="8" height="4" rx="1.2"/><path d="M8 6H6.5A1.5 1.5 0 0 0 5 7.5v11A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-11A1.5 1.5 0 0 0 17.5 6H16"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l10-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.2"/><path d="m16 10.5 4.2-2.5a.6.6 0 0 1 .8.5v7a.6.6 0 0 1-.8.5L16 13.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.2h8A1.5 1.5 0 0 1 20.5 9.7v8.3a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 3.6 19a1 1 0 0 0 .9 1.5h15a1 1 0 0 0 .9-1.5Z"/><path d="M12 10v4.2"/><path d="M12 17.2h.01"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 11 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11"/><path d="M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="app-shell">
+    <header class="topbar">
+      <div class="app-heading">
+        <h1>Ninaman Downloader</h1>
+        <p class="app-purpose">Download audio and video from Spotify, YouTube, and other sites.</p>
+      </div>
+    </header>
+
+    <div class="output-folder-bar">
+      <span class="output-folder-label">Output folder</span>
+      <span class="output-folder-path" id="output-folder-path"></span>
+      <button type="button" class="btn btn-secondary" id="header-open-folder">
+        <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>Open folder</span>
+      </button>
+    </div>
+
+    <main class="layout">
+      <section class="workspace" aria-label="Download setup">
+        <form class="link-panel" id="link-form" novalidate autocomplete="off">
+          <label class="link-label" for="url-input">Link</label>
+          <div class="link-row">
+            <div class="url-field">
+              <svg class="icon url-icon" aria-hidden="true"><use href="#i-link"></use></svg>
+              <input id="url-input" name="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a link" aria-describedby="link-alert" autofocus>
+              <button class="paste-btn" id="paste-btn" type="button" title="Paste from clipboard">
+                <svg class="icon" aria-hidden="true"><use href="#i-clipboard"></use></svg><span>Paste</span>
+              </button>
+            </div>
+            <button class="btn btn-primary btn-inspect" id="inspect-btn" type="submit">
+              <span class="btn-label" id="inspect-btn-label">Inspect</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+          </div>
+        </form>
+
+        <div class="alert" id="link-alert" role="alert" tabindex="-1" hidden>
+          <svg class="icon alert-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+          <div class="alert-body">
+            <p class="alert-title" id="link-alert-title"></p>
+            <p class="alert-message" id="link-alert-message"></p>
+            <p class="alert-hint" id="link-alert-hint" hidden></p>
+            <details class="alert-detail" id="link-alert-detail" hidden>
+              <summary>Technical detail</summary>
+              <pre id="link-alert-raw"></pre>
+            </details>
+          </div>
+          <button type="button" class="icon-btn alert-close" id="link-alert-close" aria-label="Dismiss message"><svg class="icon"><use href="#i-x"></use></svg></button>
+        </div>
+
+        <article class="preview-card" id="preview-card" data-state="empty" aria-label="Link preview">
+          <div class="preview-empty" id="preview-empty">
+            <p>No link loaded.</p>
+          </div>
+
+          <div class="preview-loading" id="preview-loading" hidden>
+            <div class="skeleton skeleton-thumb" aria-hidden="true"></div>
+            <div class="skeleton-lines" aria-hidden="true">
+              <div class="skeleton skeleton-chip"></div>
+              <div class="skeleton skeleton-title"></div>
+              <div class="skeleton skeleton-sub"></div>
+            </div>
+            <p class="loading-note"><span class="spinner" aria-hidden="true"></span><span id="preview-loading-text">Reading link…</span></p>
+          </div>
+
+          <div class="preview-loaded" id="preview-loaded" hidden>
+            <div class="media-head">
+              <div class="cover" id="preview-cover">
+                <img id="preview-cover-img" alt="" referrerpolicy="no-referrer" hidden>
+                <div class="cover-fallback" id="preview-cover-fallback" aria-hidden="true">
+                  <span class="cover-monogram" id="preview-monogram">♪</span>
+                </div>
+              </div>
+              <div class="media-info">
+                <div class="media-badges">
+                  <span class="badge badge-source" id="preview-source-badge"></span>
+                  <span class="badge badge-kind" id="preview-kind-badge"></span>
+                  <span class="badge badge-explicit" id="preview-explicit-badge" hidden>Explicit</span>
+                </div>
+                <h2 class="media-title" id="preview-title"></h2>
+                <p class="media-creator" id="preview-creator"></p>
+                <dl class="media-meta">
+                  <div class="meta-item" id="preview-duration-wrap">
+                    <dt class="sr-only">Duration</dt>
+                    <dd><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span id="preview-duration"></span></dd>
+                  </div>
+                  <div class="meta-item" id="preview-count-wrap">
+                    <dt class="sr-only">Number of tracks</dt>
+                    <dd><svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg><span id="preview-count"></span></dd>
+                  </div>
+                  <div class="meta-item meta-dest">
+                    <dt class="sr-only">Destination</dt>
+                    <dd><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="preview-dest-text"></span></dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+
+            <details class="track-preview" id="track-preview" hidden>
+              <summary>
+                <span id="track-preview-summary">Tracks</span>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+              </summary>
+              <ol class="track-preview-list" id="track-preview-list"></ol>
+            </details>
+
+            <div class="options" aria-label="Download options">
+              <div class="option-group option-mode">
+                <span class="option-label" id="mode-label">Download as</span>
+                <div class="segmented" role="radiogroup" aria-labelledby="mode-label" id="mode-control">
+                  <button type="button" class="segment" id="mode-audio" role="radio" aria-checked="false" data-mode="audio" tabindex="-1">
+                    <svg class="icon" aria-hidden="true"><use href="#i-music"></use></svg><span>Audio</span>
+                  </button>
+                  <button type="button" class="segment" id="mode-video" role="radio" aria-checked="false" data-mode="video" tabindex="-1">
+                    <svg class="icon" aria-hidden="true"><use href="#i-video"></use></svg><span>Video</span>
+                  </button>
+                </div>
+                <p class="option-note" id="mode-note" hidden></p>
+              </div>
+              <div class="option-group" id="format-group">
+                <label class="option-label" for="format-select">Audio format</label>
+                <div class="select-wrap">
+                  <select id="format-select"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                </div>
+              </div>
+              <div class="option-group" id="quality-group">
+                <label class="option-label" for="quality-select">Video quality</label>
+                <div class="select-wrap">
+                  <select id="quality-select"></select>
+                  <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                </div>
+              </div>
+            </div>
+
+            <div class="destination-row">
+              <label class="option-label" for="destination-input">Save to</label>
+              <div class="destination-field">
+                <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
+                <input id="destination-input" type="text" spellcheck="false" autocomplete="off" aria-describedby="destination-error" placeholder="Choose a folder">
+                <button type="button" class="btn btn-secondary btn-small" id="browse-btn"><span class="btn-label">Browse…</span></button>
+              </div>
+              <p class="field-error" id="destination-error" role="alert" hidden></p>
+            </div>
+
+            <div class="preview-actions">
+              <button type="button" class="btn btn-primary btn-large" id="download-btn">
+                <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span id="download-btn-label">Download</span>
+              </button>
+            </div>
+            <div class="inline-error" id="download-error" role="alert" hidden>
+              <div class="inline-error-head">
+                <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                <p id="download-error-title"></p>
+              </div>
+              <p class="inline-error-message" id="download-error-message"></p>
+              <p class="inline-error-hint" id="download-error-hint" hidden></p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <aside class="sidebar" aria-label="Download status and history">
+        <section class="panel session-panel" id="session-panel" data-state="idle">
+          <header class="panel-head">
+            <h2>Download</h2>
+            <span class="state-pill" id="state-pill" data-state="idle"><span class="state-dot" aria-hidden="true"></span><span id="state-pill-text">Idle</span></span>
+          </header>
+
+          <div class="session-empty" id="session-empty">
+            <p>No active download.</p>
+          </div>
+
+          <div class="session-body" id="session-body" hidden>
+            <div class="job-head">
+              <div class="job-titles">
+                <p class="job-source" id="job-source"></p>
+                <h3 class="job-title" id="job-title"></h3>
+                <p class="job-detail" id="job-detail"></p>
+              </div>
+            </div>
+
+            <ol class="stages" id="job-stages" aria-label="Download stages"></ol>
+
+            <div class="progress-block" id="progress-block">
+              <div class="progress-top">
+                <span class="progress-percent" id="job-percent">0%</span>
+                <div class="progress-words">
+                  <p class="progress-message" id="job-message">Starting download</p>
+                  <p class="progress-detail" id="job-progress-detail"></p>
+                </div>
+              </div>
+              <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0%" aria-label="Download progress">
+                <div class="progress-fill" id="progress-fill"><span class="progress-tick" aria-hidden="true"></span></div>
+              </div>
+              <dl class="transfer-stats" id="transfer-stats" hidden>
+                <div><dt>Downloaded</dt><dd id="stat-bytes">—</dd></div>
+                <div><dt>Speed</dt><dd id="stat-speed">—</dd></div>
+                <div><dt>Time left</dt><dd id="stat-eta">—</dd></div>
+              </dl>
+            </div>
+
+            <div class="job-tracks" id="job-tracks" hidden>
+              <div class="tracks-head"><h4>Tracks</h4><span id="tracks-count"></span></div>
+              <ol class="job-track-list" id="job-track-list"></ol>
+            </div>
+
+            <div class="job-error" id="job-error" role="alert" hidden>
+              <div class="job-error-head">
+                <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                <p id="job-error-title"></p>
+              </div>
+              <p class="job-error-message" id="job-error-message"></p>
+              <p class="job-error-hint" id="job-error-hint"></p>
+              <details class="job-error-detail" id="job-error-detail" hidden>
+                <summary>Technical detail</summary>
+                <pre id="job-error-raw"></pre>
+              </details>
+            </div>
+
+            <div class="job-actions" id="job-actions">
+              <button type="button" class="btn btn-danger" id="cancel-btn" hidden><span class="btn-label">Cancel download</span></button>
+              <button type="button" class="btn btn-primary" id="open-folder-btn" hidden><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>Open folder</span></button>
+              <button type="button" class="btn btn-secondary" id="retry-btn" hidden><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>Try again</span></button>
+              <button type="button" class="btn btn-secondary" id="dismiss-btn" hidden><span>Dismiss</span></button>
+            </div>
+
+            <details class="log" id="log-details">
+              <summary>
+                <span>Log</span>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+              </summary>
+              <ol class="log-lines" id="log-lines"></ol>
+            </details>
+          </div>
+        </section>
+
+        <section class="panel history-panel" aria-labelledby="history-heading">
+          <header class="panel-head">
+            <h2 id="history-heading">Recent downloads</h2>
+            <button type="button" class="text-btn" id="clear-history-btn" hidden>Clear</button>
+          </header>
+          <div class="history-empty" id="history-empty">
+            <p>No recent downloads.</p>
+          </div>
+          <ol class="history-list" id="history-list" hidden></ol>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <p class="sr-only" id="sr-status" role="status" aria-live="polite" aria-atomic="true"></p>
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

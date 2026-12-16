@@ -1,0 +1,30 @@
+[project]
+name = "spotidownloader"
+version = "3.0.0"
+description = "Ninaman Downloader — a local music and video downloader with live stage progress."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "yt-dlp>=2025.1.15",
+    "spotdl>=4.5.0,<5",
+    "pywebview>=5.0,<7",
+    "mutagen>=1.47",
+]
+
+[project.optional-dependencies]
+dev = [
+    "playwright>=1.50",
+]
+
+[project.scripts]
+ninaman-downloader = "cadence.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["cadence*"]
+
+[tool.setuptools.package-data]
+cadence = ["web/*"]
