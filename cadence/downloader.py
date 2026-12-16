@@ -142,8 +142,9 @@ def find_ffmpeg() -> str | None:
 
 
 def find_ffprobe(ffmpeg_exe: str | None = None) -> str | None:
-    if ffmpeg_exe:
-        sibling = Path(ffmpeg_exe).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    resolved_ffmpeg = ffmpeg_exe or find_ffmpeg()
+    if resolved_ffmpeg:
+        sibling = Path(resolved_ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         if sibling.is_file():
             return str(sibling)
     exe = shutil.which("ffprobe")

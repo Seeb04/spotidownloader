@@ -65,3 +65,11 @@ class FfmpegDiscoveryTests(unittest.TestCase):
                 downloader._require_ffmpeg()
         self.assertEqual(ctx.exception.code, "FFMPEG_MISSING")
         self.assertIn("setup.bat", ctx.exception.hint)
+
+    def test_ffprobe_without_argument_finds_local_ffmpeg_sibling(self):
+        self._touch(f"project/vendor/ffmpeg/bin/{FFMPEG_NAME}")
+        sibling = self._touch(f"project/vendor/ffmpeg/bin/{FFPROBE_NAME}")
+        with mock.patch.object(downloader, "__file__", str(self.tmp / "project/cadence/downloader.py")), \
+             mock.patch.object(downloader.sys, "frozen", False, create=True), \
+             mock.patch.object(downloader.shutil, "which", return_value=None):
+            self.assertEqual(downloader.find_ffprobe(), str(sibling))
