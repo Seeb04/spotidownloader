@@ -281,6 +281,20 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(202, {"ok": True, **(snapshot or {"job": job, "logs": [], "next_after": 0})})
             return
 
+        if path == "/api/jobs/batch":
+            body = self._read_json()
+            items = body.get("items")
+            output_dir = body.get("output_dir")
+            if output_dir is not None and not isinstance(output_dir, str):
+                raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
+            jobs = self.server.manager.create_batch_jobs(
+                items,
+                output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
+            )
+            snapshots = [self.server.manager.get_job(job["id"], after=0) for job in jobs]
+            self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
+            return
+
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/cancel", path)
         if match:
             self._read_json()

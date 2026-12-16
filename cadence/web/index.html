@@ -28,6 +28,8 @@
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11"/><path d="M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   </svg>
 
   <div class="app-shell" id="app-shell">
@@ -99,6 +101,18 @@
               <span class="btn-label" id="inspect-btn-label">Inspect</span>
               <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
             </button>
+          </div>
+          <div class="link-options-row">
+            <div class="link-more" id="link-more">
+              <button type="button" class="icon-btn plus-btn" id="link-plus-btn" aria-label="More link options" aria-haspopup="menu" aria-expanded="false" title="More">
+                <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+              </button>
+              <div class="link-more-menu" id="link-more-menu" role="menu" hidden>
+                <button type="button" class="menu-item" id="batch-start-btn" role="menuitem">
+                  <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>Batch download</span>
+                </button>
+              </div>
+            </div>
           </div>
         </form>
 
@@ -226,6 +240,39 @@
             </div>
           </div>
         </article>
+
+        <section class="batch-panel" id="batch-panel" hidden aria-label="Batch download">
+          <header class="batch-head">
+            <div class="batch-head-text">
+              <h2>Batch download</h2>
+              <p class="batch-count" id="batch-count">1 of 5 links</p>
+            </div>
+            <div class="batch-head-actions">
+              <button type="button" class="btn btn-secondary btn-small" id="batch-browse-btn">
+                <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span class="btn-label">Change folder</span>
+              </button>
+              <button type="button" class="text-btn" id="batch-exit-btn">Exit batch</button>
+            </div>
+          </header>
+          <p class="batch-resume-note" id="batch-resume-note" hidden>Resuming active downloads.</p>
+          <div class="batch-slots" id="batch-slots"></div>
+          <div class="batch-footer">
+            <button type="button" class="btn btn-secondary" id="batch-add-btn">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span id="batch-add-label">Add link</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-large" id="batch-download-btn">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span id="batch-download-btn-label">Download all</span>
+            </button>
+          </div>
+          <div class="inline-error" id="batch-error" role="alert" hidden>
+            <div class="inline-error-head">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+              <p id="batch-error-title"></p>
+            </div>
+            <p class="inline-error-message" id="batch-error-message"></p>
+            <p class="inline-error-hint" id="batch-error-hint" hidden></p>
+          </div>
+        </section>
       </section>
 
       <aside class="sidebar" aria-label="Download status and history">
@@ -301,6 +348,8 @@
               <ol class="log-lines" id="log-lines"></ol>
             </details>
           </div>
+
+          <div class="batch-jobs" id="batch-jobs" hidden></div>
         </section>
 
         <section class="panel history-panel" aria-labelledby="history-heading">

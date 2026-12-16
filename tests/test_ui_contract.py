@@ -78,6 +78,42 @@ class UiContractTests(unittest.TestCase):
         self.assertIn("sites-toggle .chevron", self.css)
         self.assertIn("sitesDropdown", self.js)
 
+    def test_batch_download_controls_are_present(self):
+        required_html = [
+            'id="link-plus-btn"',
+            'id="link-more-menu"',
+            'id="batch-start-btn"',
+            'id="batch-panel"',
+            'id="batch-slots"',
+            'id="batch-add-btn"',
+            'id="batch-exit-btn"',
+            'id="batch-download-btn"',
+            'id="batch-jobs"',
+            "<span>Batch download</span>",
+            'id="batch-add-label">Add link</span>',
+            'id="batch-download-btn-label">Download all</span>',
+            ">Exit batch</button>",
+            "Resuming active downloads.",
+            '<symbol id="i-plus"',
+            '<symbol id="i-minus"',
+        ]
+        for token in required_html:
+            with self.subTest(html=token):
+                self.assertIn(token, self.html)
+        for token in [
+            "MAX_BATCH_SLOTS = 5",
+            "/api/jobs/batch",
+            "Download all (${nonEmpty})",
+            'remove.appendChild(icon("minus"));',
+            "hasActiveBatchJobs",
+            "resumeBatchJobs",
+        ]:
+            with self.subTest(js=token):
+                self.assertIn(token, self.js)
+        for token in [".batch-slot", ".slot-remove-btn", ".slot-status", ".batch-job-pill", ".batch-footer"]:
+            with self.subTest(css=token):
+                self.assertIn(token, self.css)
+
     def test_browser_only_and_removed_dom_is_gone(self):
         removed_ids = ["goodbye", "tool-chips", "quit-btn", "footer-version", "clear-url-btn", "url-hint", "change-link-btn", "download-note", "job-open-folder", "log-count", "app-shell"]
         # app-shell itself stays as the layout wrapper; the rest must be gone.

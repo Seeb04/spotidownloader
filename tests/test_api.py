@@ -129,7 +129,7 @@ class ApiTests(unittest.TestCase):
         status, _headers, _raw, payload = self.request("GET", "/api/settings")
         self.assertEqual(status, 200)
         self.assertEqual(Path(payload["output_dir"]), self.out.resolve())
-        self.assertIsNone(payload["active_job_id"])
+        self.assertEqual(payload["active_job_ids"], [])
         self.assertEqual(payload["recent"], [])
         self.assertTrue(payload["version"])
 
@@ -232,7 +232,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(snapshot["next_after"], snapshot["logs"][-1]["seq"])
 
         status, _headers, _raw, payload = self.request("GET", "/api/settings")
-        self.assertIsNone(payload["active_job_id"])
+        self.assertEqual(payload["active_job_ids"], [])
         self.assertEqual(payload["recent"][0]["id"], job_id)
         self.assertEqual(payload["recent"][0]["status"], "completed")
 
@@ -257,31 +257,86 @@ class ApiTests(unittest.TestCase):
         status, _headers, _raw, payload = self.request("GET", "/api/settings")
         self.assertEqual(payload["recent"][0]["status"], "failed")
 
-    def test_conflict_and_cancel_over_http(self):
-        status, _headers, _raw, payload = self.request("POST", "/api/jobs", {"url": "https://example.com/slow", "mode": "audio", "format": "mp3"})
+    def test_batch_endpoint_creates_jobs_and_validates(self):
+        items = [{"url": f"https://example.com/watch?v=fast-{i}", "mode": "audio", "format": "mp3"} for i in range(3)]
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": items})
         self.assertEqual(status, 202)
-        slow_id = payload["job"]["id"]
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["jobs"]), 3)
+        ids = [entry["job"]["id"] for entry in payload["jobs"]]
+        self.assertEqual(len(set(ids)), 3)
+        for job_id in ids:
+            self.assertEqual(self.wait_for_job(job_id)["job"]["status"], "completed")
+
+        status, _headers, _raw, payload = self.request("GET", "/api/settings")
+        self.assertEqual(payload["active_job_ids"], [])
+        self.assertEqual(len(payload["recent"]), 3)
+
+        # Every item is validated before anything starts.
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": [{"url": "https://example.com/a", "mode": "audio", "format": "mp3"}, {"url": "https://example.com/b", "mode": "audio", "format": "aiff"}]})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "INVALID_FORMAT")
+        self.assertTrue(payload["error"]["title"].startswith("Link 2:"))
+
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": [{"url": "https://example.com/a", "mode": "audio", "format": "mp3"}, {"url": "https://example.com/a", "mode": "audio", "format": "mp3"}]})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "DUPLICATE_URL")
+        self.assertEqual(payload["error"]["title"], "Duplicate link in batch")
+
+        too_many = [{"url": f"https://example.com/{i}", "mode": "audio", "format": "mp3"} for i in range(6)]
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": too_many})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "INVALID_BATCH")
+
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "INVALID_BATCH")
+
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": items, "output_dir": 123})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "INVALID_OUTPUT_DIR")
+        # None of the rejected batches created a job.
+        status, _headers, _raw, payload = self.request("GET", "/api/settings")
+        self.assertEqual(payload["active_job_ids"], [])
+        self.assertEqual(len(payload["recent"]), 3)
+
+    def test_conflict_and_cancel_over_http(self):
+        items = [{"url": f"https://example.com/slow-{i}", "mode": "audio", "format": "mp3"} for i in range(5)]
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": items})
+        self.assertEqual(status, 202)
+        ids = [entry["job"]["id"] for entry in payload["jobs"]]
+        self.assertEqual(len(ids), 5)
         self.assertTrue(self.slow_started.wait(2))
+        self.assertTrue(self.wait_for_job(ids[0], statuses=("running",), timeout=2))
 
         status, _headers, _raw, payload = self.request("POST", "/api/jobs", {"url": "https://example.com/watch?v=fast", "mode": "audio", "format": "mp3"})
         self.assertEqual(status, 409)
-        self.assertEqual(payload["error"]["code"], "JOB_ACTIVE")
+        self.assertEqual(payload["error"]["code"], "BATCH_LIMIT")
+        self.assertIn("5", payload["error"]["title"])
 
         status, _headers, _raw, payload = self.request("POST", "/api/jobs", {"url": "https://example.com/watch?v=fast", "mode": "audio", "format": "aiff"})
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"]["code"], "INVALID_FORMAT")
 
-        status, _headers, _raw, payload = self.request("POST", f"/api/jobs/{slow_id}/cancel")
+        status, _headers, _raw, payload = self.request("POST", f"/api/jobs/{ids[0]}/cancel")
         self.assertEqual(status, 200)
         self.assertTrue(payload["job"]["cancel_requested"])
         self.assertEqual(payload["job"]["message"], "Canceling…")
 
-        snapshot = self.wait_for_job(slow_id, statuses=("canceled",))
+        snapshot = self.wait_for_job(ids[0], statuses=("canceled",))
         self.assertEqual(snapshot["job"]["message"], "Download canceled")
         self.assertIsNone(snapshot["job"]["error"])
+        # The other four jobs keep running after one is cancelled.
+        for job_id in ids[1:]:
+            self.assertIn(self.request("GET", f"/api/jobs/{job_id}?after=0")[3]["job"]["status"], ("queued", "running"))
+
+        for job_id in ids[1:]:
+            status, _headers, _raw, payload = self.request("POST", f"/api/jobs/{job_id}/cancel")
+            self.assertEqual(status, 200)
+            self.wait_for_job(job_id, statuses=("canceled",))
 
         status, _headers, _raw, payload = self.request("GET", "/api/settings")
-        self.assertIsNone(payload["active_job_id"])
+        self.assertEqual(payload["active_job_ids"], [])
         self.assertEqual(payload["recent"], [])
 
     def test_missing_jobs_and_reveal_errors(self):

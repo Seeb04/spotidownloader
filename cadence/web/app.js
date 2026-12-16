@@ -36,6 +36,8 @@
   const LOG_LEVEL_LABELS = { info: "Info", success: "Done", warn: "Warn", error: "Error" };
   const ACTIVE_STATUSES = { queued: true, running: true };
   const PREFS_KEY = "ninaman.prefs.v1";
+  const MAX_BATCH_SLOTS = 5;
+  const BATCH_POLL_MS = 240;
 
   // ── State and cached elements ───────────────────────────────────────────
 
@@ -50,7 +52,7 @@
     mode: "video",
     format: "mp3",
     quality: "Best",
-    settings: { output_dir: "", active_job_id: null, recent: [], version: "" },
+    settings: { output_dir: "", active_job_ids: [], recent: [], version: "" },
     destinationDirty: false,
     job: null,
     logs: [],
@@ -67,7 +69,15 @@
     tracksSig: "",
     logsJobId: null,
     thumbSeq: 0,
-    srKey: ""
+    srKey: "",
+    batch: {
+      active: false,
+      slots: [],
+      jobs: new Map(),
+      submitting: false,
+      browseBusy: false,
+      slotSeq: 0
+    }
   };
 
   const el = {};
@@ -88,7 +98,11 @@
     "stat-speed", "stat-eta", "job-tracks", "tracks-count", "job-track-list", "job-error", "job-error-title",
     "job-error-message", "job-error-hint", "job-error-detail", "job-error-raw", "job-actions", "cancel-btn",
     "open-folder-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "history-empty",
-    "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path", "sites-dropdown"
+    "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path", "sites-dropdown",
+    "link-more", "link-plus-btn", "link-more-menu", "batch-start-btn", "batch-panel", "batch-count",
+    "batch-browse-btn", "batch-exit-btn", "batch-resume-note", "batch-slots", "batch-add-btn",
+    "batch-add-label", "batch-download-btn", "batch-download-btn-label", "batch-error", "batch-error-title",
+    "batch-error-message", "batch-error-hint", "batch-jobs"
   ];
 
   function cacheElements() {
@@ -218,6 +232,26 @@
     if (isSpotifyUrlLike(value)) return "Reading Spotify link…";
     if (/youtu\.?be/i.test(String(value || ""))) return "Reading YouTube link…";
     return "Reading link…";
+  }
+
+  function kindLabel(kind) {
+    const labels = {
+      track: "Track",
+      video: "Video",
+      playlist: "Playlist",
+      album: "Album",
+      artist: "Artist",
+      channel: "Channel",
+      episode: "Episode",
+      show: "Show"
+    };
+    return labels[String(kind || "").toLowerCase()] || "Media";
+  }
+
+  function shortTitle(title) {
+    const text = String(title || "").trim();
+    if (text.length <= 46) return text;
+    return text.slice(0, 45).trim() + "…";
   }
 
   // ── Local preferences ───────────────────────────────────────────────────
@@ -623,7 +657,7 @@
   }
 
   async function handleInspect() {
-    if (state.inspecting) return;
+    if (state.inspecting || state.batch.active) return;
     const raw = el.urlInput.value.trim();
     if (!raw) {
       showLinkAlert({
@@ -674,6 +708,7 @@
     }
     try {
       const text = await navigator.clipboard.readText();
+      if (state.batch.active) return;
       const cleaned = String(text || "").trim();
       if (!cleaned) {
         showToast("Your clipboard is empty. Copy a link first.", "info");
@@ -810,8 +845,8 @@
   }
 
   async function handleDownload() {
-    if (!state.info || state.downloadSubmitting) return;
-    if (state.job && isActiveStatus(state.job.status)) {
+    if (!state.info || state.downloadSubmitting || state.batch.active) return;
+    if ((state.job && isActiveStatus(state.job.status)) || hasActiveBatchJobs()) {
       showToast("A download is already running. Cancel it or wait for it to finish first.", "info");
       return;
     }
@@ -840,7 +875,7 @@
       }
     } catch (err) {
       const payload = payloadFromError(err);
-      if (payload.code === "JOB_ACTIVE") {
+      if (payload.code === "JOB_ACTIVE" || payload.code === "BATCH_LIMIT") {
         showDownloadError(payload);
         showToast(payload.message || "A download is already running.", "info", 5000);
         refreshSettings();
@@ -920,7 +955,6 @@
         state.activeJobId = null;
         state.logs = [];
         state.logSeq = 0;
-        state.settings.active_job_id = null;
         state.stageSig = "";
         state.tracksSig = "";
         renderLogs([], true);
@@ -987,7 +1021,6 @@
     if (state.finishedNotified === signature) return;
     state.finishedNotified = signature;
     state.activeJobId = null;
-    if (state.settings.active_job_id === job.id) state.settings.active_job_id = null;
     refreshSettings();
     if (job.status === "completed") {
       showToast("Download complete.", "success", 4200);
@@ -1000,6 +1033,10 @@
   // ── Session panel rendering ──────────────────────────────────────────────
 
   function renderSession() {
+    if (state.batch.active) {
+      renderBatchSession();
+      return;
+    }
     const job = state.job;
     if (!job) {
       el.sessionPanel.dataset.state = "idle";
@@ -1489,6 +1526,1768 @@
     }
   }
 
+  // ── Batch mode: slots and controls ───────────────────────────────────────
+
+  function setLinkMenuOpen(open) {
+    el.linkMoreMenu.hidden = !open;
+    el.linkPlusBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) el.batchStartBtn.focus();
+  }
+
+  function nextBatchSlotId() {
+    state.batch.slotSeq += 1;
+    return `s${state.batch.slotSeq}`;
+  }
+
+  function validAudioFormat(value) {
+    return AUDIO_FORMATS.some((item) => item.value === value) ? value : "mp3";
+  }
+
+  function validQuality(value) {
+    return QUALITY_OPTIONS.some((item) => item.value === value) ? value : "Best";
+  }
+
+  function makeBatchSlot(overrides) {
+    const opts = overrides || {};
+    const info = opts.info || null;
+    let mode = opts.mode === "audio" || opts.mode === "video" ? opts.mode : state.prefMode;
+    if (info && info.source === "spotify") mode = "audio";
+    let format = opts.format ? validAudioFormat(opts.format) : validAudioFormat(state.prefFormat);
+    let quality = opts.quality ? validQuality(opts.quality) : validQuality(state.prefQuality);
+    if (!AUDIO_FORMATS.some((item) => item.value === format)) format = "mp3";
+    if (!QUALITY_OPTIONS.some((item) => item.value === quality)) quality = "Best";
+    return {
+      id: nextBatchSlotId(),
+      inputValue: typeof opts.inputValue === "string" ? opts.inputValue : (info && info.url ? info.url : ""),
+      info,
+      mode,
+      format,
+      quality,
+      inspecting: false,
+      inspectSeq: 0,
+      inspectController: null,
+      error: null,
+      jobId: opts.jobId || null,
+      el: null,
+      inputEl: null,
+      pasteBtn: null,
+      inspectBtn: null,
+      inspectLabel: null,
+      removeBtn: null,
+      bodyEl: null,
+      statusEl: null,
+      wasLocked: null
+    };
+  }
+
+  function slotIsNonEmpty(slot) {
+    return !!(slot && (slot.info || String(slot.inputValue || "").trim()));
+  }
+
+  function hasActiveBatchJobs() {
+    for (const entry of state.batch.jobs.values()) {
+      if (!entry.job || isActiveStatus(entry.job.status)) return true;
+    }
+    return false;
+  }
+
+  function hasPendingBatchRetry() {
+    for (const entry of state.batch.jobs.values()) {
+      if (entry.retrying) return true;
+    }
+    return false;
+  }
+
+  function batchIsLocked() {
+    return !!(state.batch.submitting || hasActiveBatchJobs() || hasPendingBatchRetry());
+  }
+
+  function applyBatchVisibility(inBatch) {
+    if (inBatch) {
+      el.linkForm.hidden = true;
+      el.linkAlert.hidden = true;
+      el.previewCard.hidden = true;
+      el.batchPanel.hidden = false;
+    } else {
+      el.batchPanel.hidden = true;
+      el.linkForm.hidden = false;
+      el.previewCard.hidden = false;
+    }
+  }
+
+  function showBatchError(payload) {
+    el.batchErrorTitle.textContent = payload.title || "The batch couldn't start";
+    el.batchErrorMessage.textContent = payload.message || "";
+    el.batchErrorHint.textContent = payload.hint || "";
+    el.batchErrorHint.hidden = !payload.hint;
+    el.batchError.hidden = false;
+  }
+
+  function hideBatchError() {
+    el.batchError.hidden = true;
+  }
+
+  function enterBatchMode() {
+    if (state.batch.active) return;
+    setLinkMenuOpen(false);
+    const singleActive = !!(state.job && isActiveStatus(state.job.status));
+    if (singleActive || state.downloadSubmitting || state.retrying) {
+      showToast("A download is already running. Cancel it or wait for it to finish before starting a batch.", "info", 5200);
+      return;
+    }
+    if (state.inspecting) cancelInspect();
+    hideLinkAlert();
+
+    stopAllBatchPolling();
+    state.batch.jobs.clear();
+    state.batch.slots = [];
+    state.batch.submitting = false;
+    state.batch.browseBusy = false;
+    state.batch.active = true;
+    el.batchJobs.replaceChildren();
+    el.batchJobs.hidden = true;
+    hideBatchError();
+    el.batchResumeNote.hidden = true;
+
+    const firstInfo = state.info;
+    const rawValue = el.urlInput.value.trim();
+    const first = makeBatchSlot({
+      inputValue: firstInfo ? (firstInfo.url || rawValue) : rawValue,
+      info: firstInfo,
+      mode: firstInfo && firstInfo.source === "spotify" ? "audio" : (firstInfo ? state.mode : state.prefMode),
+      format: state.format,
+      quality: state.quality
+    });
+    const second = makeBatchSlot({});
+    state.batch.slots.push(first, second);
+
+    applyBatchVisibility(true);
+    renderBatchSlots();
+    refreshBatchControls();
+    renderSession();
+    const focusSlot = slotIsNonEmpty(first) ? second : first;
+    if (focusSlot.inputEl) focusSlot.inputEl.focus();
+  }
+
+  function exitBatchMode() {
+    if (!state.batch.active || batchIsLocked()) return;
+    for (const slot of state.batch.slots) cancelSlotInspect(slot);
+    stopAllBatchPolling();
+    state.batch.active = false;
+    state.batch.slots = [];
+    state.batch.jobs.clear();
+    state.batch.submitting = false;
+    state.batch.browseBusy = false;
+    el.batchSlots.replaceChildren();
+    el.batchJobs.replaceChildren();
+    el.batchJobs.hidden = true;
+    hideBatchError();
+    el.batchResumeNote.hidden = true;
+    applyBatchVisibility(false);
+    renderPreview(state.info ? "loaded" : "empty");
+    updateActionCopy();
+    renderSession();
+    el.urlInput.focus();
+  }
+
+  function cancelSlotInspect(slot) {
+    if (slot.inspectController) {
+      try { slot.inspectController.abort(); } catch (_err) { /* noop */ }
+      slot.inspectController = null;
+    }
+    slot.inspectSeq += 1;
+    slot.inspecting = false;
+  }
+
+  function batchSlotStatus(slot) {
+    if (state.batch.submitting && slotIsNonEmpty(slot)) {
+      return { kind: "queued", text: "Starting…" };
+    }
+    if (!slot.jobId) return null;
+    const entry = state.batch.jobs.get(slot.jobId);
+    const job = entry && entry.job;
+    if (!job) return { kind: "queued", text: "Queued" };
+    if (job.status === "queued") return { kind: "queued", text: "Queued" };
+    if (job.status === "running") {
+      if (job.cancel_requested) return { kind: "running", text: "Canceling" };
+      const percent = clamp(Math.round(Number(job.progress) || 0), 0, 100);
+      return { kind: "running", text: `${percent}%` };
+    }
+    if (job.status === "completed") return { kind: "completed", text: "Complete" };
+    if (job.status === "failed") return { kind: "failed", text: "Failed" };
+    if (job.status === "canceled") return { kind: "canceled", text: "Canceled" };
+    return null;
+  }
+
+  function syncSlotChrome(slot) {
+    const article = slot.el;
+    if (!article) return;
+    const locked = batchIsLocked();
+    if (slot.wasLocked !== locked) {
+      slot.wasLocked = locked;
+      if (slot.bodyEl) renderSlotBody(slot);
+    }
+    const inspecting = !!slot.inspecting;
+    article.dataset.locked = locked ? "true" : "false";
+    article.dataset.state = inspecting ? "loading" : (slot.error ? "error" : (slot.info ? "loaded" : "empty"));
+    if (slot.inputEl) slot.inputEl.disabled = locked;
+    if (slot.pasteBtn) slot.pasteBtn.disabled = locked || inspecting;
+    if (slot.inspectBtn) {
+      slot.inspectBtn.disabled = locked || inspecting;
+      slot.inspectBtn.classList.toggle("is-busy", inspecting);
+    }
+    if (slot.inspectLabel) slot.inspectLabel.textContent = inspecting ? "Reading…" : "Inspect";
+    if (slot.removeBtn) slot.removeBtn.disabled = locked;
+    if (slot.statusEl) {
+      const status = batchSlotStatus(slot);
+      slot.statusEl.hidden = !status;
+      slot.statusEl.textContent = status ? status.text : "";
+      if (status) slot.statusEl.dataset.status = status.kind;
+      else slot.statusEl.removeAttribute("data-status");
+    }
+  }
+
+  function refreshBatchControls() {
+    if (!state.batch.active) return;
+    const slots = state.batch.slots;
+    const locked = batchIsLocked();
+    const submitting = !!state.batch.submitting;
+    const activeJobs = hasActiveBatchJobs();
+    const anyInspecting = slots.some((slot) => slot.inspecting);
+    const nonEmpty = slots.filter(slotIsNonEmpty).length;
+
+    el.batchCount.textContent = `${slots.length} of ${MAX_BATCH_SLOTS} links`;
+    el.batchAddBtn.disabled = locked || slots.length >= MAX_BATCH_SLOTS;
+    el.batchAddLabel.textContent = slots.length >= MAX_BATCH_SLOTS ? `${MAX_BATCH_SLOTS} of ${MAX_BATCH_SLOTS}` : "Add link";
+    el.batchExitBtn.disabled = locked;
+    el.batchExitBtn.title = locked ? "Wait for downloads to finish or cancel them before leaving batch mode." : "";
+    el.batchBrowseBtn.disabled = locked || state.batch.browseBusy;
+
+    el.batchDownloadBtn.disabled = locked || anyInspecting || nonEmpty === 0;
+    el.batchDownloadBtn.classList.toggle("is-busy", submitting);
+    let label = nonEmpty > 0 ? `Download all (${nonEmpty})` : "Download all";
+    if (submitting) label = "Starting…";
+    else if (activeJobs) label = "Downloading…";
+    el.batchDownloadBtnLabel.textContent = label;
+    el.batchDownloadBtn.setAttribute("aria-label", label);
+
+    for (const slot of slots) syncSlotChrome(slot);
+  }
+
+  function buildBatchSlot(slot, index) {
+    const locked = batchIsLocked();
+    const article = document.createElement("article");
+    article.className = "batch-slot";
+    article.dataset.slotId = slot.id;
+
+    const head = document.createElement("header");
+    head.className = "batch-slot-head";
+    const label = document.createElement("span");
+    label.className = "slot-label";
+    label.id = `slot-label-${slot.id}`;
+    label.textContent = `Link ${index + 1}`;
+    const headRight = document.createElement("div");
+    headRight.className = "slot-head-right";
+    const status = document.createElement("span");
+    status.className = "slot-status";
+    status.hidden = true;
+    headRight.appendChild(status);
+    if (index > 0) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-btn slot-remove-btn";
+      remove.title = `Remove link ${index + 1}`;
+      remove.setAttribute("aria-label", `Remove link ${index + 1}`);
+      remove.appendChild(icon("minus"));
+      remove.addEventListener("click", () => removeBatchSlot(slot.id));
+      slot.removeBtn = remove;
+      headRight.appendChild(remove);
+    } else {
+      slot.removeBtn = null;
+    }
+    head.append(label, headRight);
+
+    const row = document.createElement("div");
+    row.className = "link-row slot-row";
+    const field = document.createElement("div");
+    field.className = "url-field";
+    const urlIcon = icon("link", "icon url-icon");
+    const input = document.createElement("input");
+    input.type = "url";
+    input.id = `slot-url-${slot.id}`;
+    input.inputMode = "url";
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    input.placeholder = "Paste a link";
+    input.value = slot.inputValue;
+    input.setAttribute("aria-labelledby", label.id);
+    input.addEventListener("input", () => onSlotInput(slot, input));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        inspectBatchSlot(slot);
+      }
+    });
+    const paste = document.createElement("button");
+    paste.type = "button";
+    paste.className = "icon-btn slot-paste-btn";
+    paste.title = "Paste from clipboard";
+    paste.setAttribute("aria-label", `Paste link ${index + 1}`);
+    paste.appendChild(icon("clipboard"));
+    paste.addEventListener("click", () => handleSlotPaste(slot));
+    field.append(urlIcon, input, paste);
+
+    const inspect = document.createElement("button");
+    inspect.type = "button";
+    inspect.className = "btn btn-primary btn-inspect slot-inspect-btn";
+    inspect.setAttribute("aria-label", `Inspect link ${index + 1}`);
+    const inspectLabel = document.createElement("span");
+    inspectLabel.className = "btn-label";
+    inspectLabel.textContent = "Inspect";
+    inspect.append(inspectLabel, icon("arrow-right"));
+    inspect.addEventListener("click", () => inspectBatchSlot(slot));
+    row.append(field, inspect);
+
+    const body = document.createElement("div");
+    body.className = "slot-body";
+
+    article.append(head, row, body);
+    slot.el = article;
+    slot.inputEl = input;
+    slot.pasteBtn = paste;
+    slot.inspectBtn = inspect;
+    slot.inspectLabel = inspectLabel;
+    slot.bodyEl = body;
+    slot.statusEl = status;
+    slot.wasLocked = locked;
+    syncSlotChrome(slot);
+    renderSlotBody(slot);
+    return article;
+  }
+
+  function renderBatchSlots() {
+    el.batchSlots.replaceChildren();
+    state.batch.slots.forEach((slot, index) => {
+      el.batchSlots.appendChild(buildBatchSlot(slot, index));
+    });
+  }
+
+  function renderSlotBody(slot) {
+    const body = slot.bodyEl;
+    if (!body) return;
+    body.replaceChildren();
+    if (slot.inputEl) {
+      if (slot.error) slot.inputEl.setAttribute("aria-invalid", "true");
+      else slot.inputEl.removeAttribute("aria-invalid");
+    }
+    body.setAttribute("aria-busy", slot.inspecting ? "true" : "false");
+    const index = state.batch.slots.indexOf(slot) + 1;
+
+    if (slot.inspecting) {
+      const loading = document.createElement("p");
+      loading.className = "slot-loading";
+      const spinner = document.createElement("span");
+      spinner.className = "spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.textContent = sourceGuessForLoading(slot.inputValue);
+      loading.append(spinner, text);
+      body.appendChild(loading);
+      return;
+    }
+
+    if (slot.error) {
+      const alert = document.createElement("div");
+      alert.className = "slot-alert";
+      alert.setAttribute("role", "alert");
+      alert.appendChild(icon("alert", "icon slot-alert-icon"));
+      const textWrap = document.createElement("div");
+      textWrap.className = "slot-alert-body";
+      const title = document.createElement("p");
+      title.className = "slot-alert-title";
+      title.textContent = slot.error.title || "Something went wrong";
+      const message = document.createElement("p");
+      message.className = "slot-alert-message";
+      message.textContent = slot.error.message || "";
+      textWrap.append(title, message);
+      if (slot.error.hint) {
+        const hint = document.createElement("p");
+        hint.className = "slot-alert-hint";
+        hint.textContent = slot.error.hint;
+        textWrap.appendChild(hint);
+      }
+      alert.appendChild(textWrap);
+      body.appendChild(alert);
+      return;
+    }
+
+    if (slot.info) {
+      renderLoadedSlotBody(slot, slot.info, index, body);
+      return;
+    }
+
+    const empty = document.createElement("p");
+    empty.className = "slot-empty";
+    empty.textContent = "No link loaded.";
+    body.appendChild(empty);
+  }
+
+  function renderLoadedSlotBody(slot, info, index, body) {
+    const spotify = info.source === "spotify";
+    if (spotify) slot.mode = "audio";
+    const locked = batchIsLocked();
+    const audioSelected = slot.mode === "audio";
+
+    const loaded = document.createElement("div");
+    loaded.className = "slot-loaded";
+
+    const media = document.createElement("div");
+    media.className = "slot-media";
+    const cover = document.createElement("div");
+    cover.className = "cover slot-cover";
+    const img = document.createElement("img");
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    img.hidden = true;
+    const fallback = document.createElement("div");
+    fallback.className = "cover-fallback";
+    fallback.setAttribute("aria-hidden", "true");
+    const monogram = document.createElement("span");
+    monogram.className = "cover-monogram";
+    fallback.appendChild(monogram);
+    cover.append(img, fallback);
+    const titleText = info.title || "Untitled";
+    loadThumb(img, fallback, monogram, info.thumbnail_url || "", initialsFromTitle(titleText));
+
+    const infoWrap = document.createElement("div");
+    infoWrap.className = "slot-info";
+    const badges = document.createElement("div");
+    badges.className = "media-badges slot-badges";
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "badge badge-source";
+    sourceBadge.textContent = info.source_label || "Web";
+    const kindBadge = document.createElement("span");
+    kindBadge.className = "badge badge-kind";
+    kindBadge.textContent = info.kind_label || kindLabel(info.kind);
+    badges.append(sourceBadge, kindBadge);
+    if (info.explicit) {
+      const explicitBadge = document.createElement("span");
+      explicitBadge.className = "badge badge-explicit";
+      explicitBadge.textContent = "Explicit";
+      badges.appendChild(explicitBadge);
+    }
+    const title = document.createElement("h3");
+    title.className = "slot-title";
+    title.textContent = titleText;
+    title.title = titleText;
+    const creator = document.createElement("p");
+    creator.className = "slot-creator";
+    const creatorText = info.creator || `${info.source_label || "Web"} ${String(info.kind || "media").toLowerCase()}`;
+    creator.textContent = creatorText;
+    creator.title = creatorText;
+
+    const meta = document.createElement("dl");
+    meta.className = "slot-meta";
+    const durationText = formatDuration(info.duration);
+    if (durationText) {
+      const item = document.createElement("div");
+      item.className = "slot-meta-item";
+      const dd = document.createElement("dd");
+      dd.append(icon("clock"), document.createTextNode(durationText));
+      item.appendChild(dd);
+      meta.appendChild(item);
+    }
+    const count = Number(info.item_count) || 1;
+    if (count > 1 || spotify) {
+      const item = document.createElement("div");
+      item.className = "slot-meta-item";
+      const dd = document.createElement("dd");
+      const unit = spotify ? "track" : "item";
+      dd.append(icon("list"), document.createTextNode(`${formatCount(count)} ${unit}${count === 1 ? "" : "s"}`));
+      item.appendChild(dd);
+      meta.appendChild(item);
+    }
+    infoWrap.append(badges, title, creator, meta);
+    media.append(cover, infoWrap);
+
+    const options = document.createElement("div");
+    options.className = "slot-options";
+    options.setAttribute("aria-label", `Download options for link ${index}`);
+
+    const modeGroup = document.createElement("div");
+    modeGroup.className = "slot-option slot-option-mode";
+    const modeLabel = document.createElement("span");
+    modeLabel.className = "option-label";
+    modeLabel.id = `slot-mode-label-${slot.id}`;
+    modeLabel.textContent = "Download as";
+    const segmented = document.createElement("div");
+    segmented.className = "segmented slot-segmented";
+    segmented.setAttribute("role", "radiogroup");
+    segmented.setAttribute("aria-labelledby", modeLabel.id);
+
+    const buildModeButton = (modeValue, iconName, text) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "segment";
+      button.dataset.mode = modeValue;
+      button.dataset.role = `mode-${modeValue}`;
+      button.setAttribute("role", "radio");
+      const selected = slot.mode === modeValue;
+      button.setAttribute("aria-checked", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      const videoBlocked = modeValue === "video" && spotify;
+      button.disabled = locked || videoBlocked;
+      button.title = videoBlocked ? "Spotify links are audio only." : "";
+      button.append(icon(iconName), document.createTextNode(text));
+      button.addEventListener("click", () => {
+        if (button.disabled) return;
+        setBatchSlotMode(slot, modeValue, `mode-${modeValue}`);
+      });
+      return button;
+    };
+    const audioButton = buildModeButton("audio", "music", "Audio");
+    const videoButton = buildModeButton("video", "video", "Video");
+    segmented.append(audioButton, videoButton);
+    segmented.addEventListener("keydown", (event) => handleSlotModeKeydown(event, slot, [audioButton, videoButton]));
+    modeGroup.append(modeLabel, segmented);
+
+    const formatGroup = document.createElement("div");
+    formatGroup.className = "slot-option slot-format";
+    formatGroup.hidden = !audioSelected;
+    const formatLabel = document.createElement("label");
+    formatLabel.className = "option-label";
+    formatLabel.htmlFor = `slot-format-${slot.id}`;
+    formatLabel.textContent = "Audio format";
+    const formatWrap = document.createElement("div");
+    formatWrap.className = "select-wrap";
+    const formatSelect = document.createElement("select");
+    formatSelect.id = `slot-format-${slot.id}`;
+    formatSelect.dataset.role = "format";
+    for (const item of AUDIO_FORMATS) {
+      const option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = item.label;
+      formatSelect.appendChild(option);
+    }
+    formatSelect.value = validAudioFormat(slot.format);
+    formatSelect.disabled = locked;
+    formatSelect.addEventListener("change", () => {
+      slot.format = validAudioFormat(formatSelect.value);
+    });
+    formatWrap.append(formatSelect, icon("chevron", "icon chevron"));
+    formatGroup.append(formatLabel, formatWrap);
+
+    const qualityGroup = document.createElement("div");
+    qualityGroup.className = "slot-option slot-quality";
+    qualityGroup.hidden = audioSelected;
+    const qualityLabel = document.createElement("label");
+    qualityLabel.className = "option-label";
+    qualityLabel.htmlFor = `slot-quality-${slot.id}`;
+    qualityLabel.textContent = "Video quality";
+    const qualityWrap = document.createElement("div");
+    qualityWrap.className = "select-wrap";
+    const qualitySelect = document.createElement("select");
+    qualitySelect.id = `slot-quality-${slot.id}`;
+    qualitySelect.dataset.role = "quality";
+    for (const item of QUALITY_OPTIONS) {
+      const option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = item.label;
+      qualitySelect.appendChild(option);
+    }
+    qualitySelect.value = validQuality(slot.quality);
+    qualitySelect.disabled = locked;
+    qualitySelect.addEventListener("change", () => {
+      slot.quality = validQuality(qualitySelect.value);
+    });
+    qualityWrap.append(qualitySelect, icon("chevron", "icon chevron"));
+    qualityGroup.append(qualityLabel, qualityWrap);
+
+    options.append(modeGroup, formatGroup, qualityGroup);
+    loaded.append(media, options);
+    if (spotify) {
+      const note = document.createElement("p");
+      note.className = "option-note slot-mode-note";
+      note.textContent = "Spotify links are audio only.";
+      loaded.appendChild(note);
+    }
+    body.appendChild(loaded);
+  }
+
+  function handleSlotModeKeydown(event, slot, buttons) {
+    const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const available = buttons.filter((button) => !button.disabled);
+    if (!available.length) return;
+    event.preventDefault();
+    const currentIndex = available.indexOf(document.activeElement);
+    let nextIndex = currentIndex;
+    if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = available.length - 1;
+    else if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (Math.max(currentIndex, 0) + 1) % available.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIndex = (Math.max(currentIndex, 0) - 1 + available.length) % available.length;
+    const target = available[nextIndex];
+    setBatchSlotMode(slot, target.dataset.mode, target.dataset.role);
+  }
+
+  function setBatchSlotMode(slot, nextMode, focusRole) {
+    if (nextMode !== "audio" && nextMode !== "video") return;
+    if (!slot.info || batchIsLocked()) return;
+    if (slot.info.source === "spotify" && nextMode !== "audio") return;
+    if (slot.mode === nextMode) return;
+    slot.mode = nextMode;
+    renderSlotBody(slot);
+    if (focusRole) {
+      const target = slot.bodyEl.querySelector(`[data-role="${focusRole}"]`);
+      if (target) target.focus();
+    }
+  }
+
+  function onSlotInput(slot, input) {
+    if (batchIsLocked()) return;
+    slot.inputValue = input.value;
+    const hadState = !!(slot.info || slot.error || slot.inspecting || slot.jobId);
+    if (hadState) {
+      cancelSlotInspect(slot);
+      slot.info = null;
+      slot.error = null;
+      slot.jobId = null;
+      renderSlotBody(slot);
+      syncSlotChrome(slot);
+    }
+    if (!el.batchError.hidden) hideBatchError();
+    refreshBatchControls();
+  }
+
+  async function handleSlotPaste(slot) {
+    if (batchIsLocked() || slot.inspecting) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
+      showToast("Clipboard access isn't available here. Press Ctrl+V in the link box to paste.", "info", 5200);
+      if (slot.inputEl) slot.inputEl.focus();
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      const cleaned = String(text || "").trim();
+      if (!cleaned) {
+        showToast("Your clipboard is empty. Copy a link first.", "info");
+        if (slot.inputEl) slot.inputEl.focus();
+        return;
+      }
+      if (!state.batch.active || batchIsLocked() || !state.batch.slots.includes(slot)) return;
+      cancelSlotInspect(slot);
+      slot.info = null;
+      slot.error = null;
+      slot.jobId = null;
+      slot.inputValue = cleaned;
+      if (slot.inputEl) slot.inputEl.value = cleaned;
+      renderSlotBody(slot);
+      syncSlotChrome(slot);
+      refreshBatchControls();
+      await inspectBatchSlot(slot);
+    } catch (_err) {
+      showToast("Clipboard access was blocked. Press Ctrl+V in the link box to paste.", "info", 5200);
+      if (slot.inputEl) slot.inputEl.focus();
+    }
+  }
+
+  async function inspectBatchSlot(slot) {
+    if (!state.batch.active || batchIsLocked() || !slot || slot.inspecting) return;
+    const slotIndex = state.batch.slots.indexOf(slot);
+    if (slotIndex < 0) return;
+    const index = slotIndex + 1;
+    const raw = String(slot.inputValue || "").trim();
+    if (!raw) {
+      slot.error = {
+        title: "Paste a link first",
+        message: `There's no link to read for link ${index} yet.`,
+        hint: "Copy a Spotify, YouTube or other media link and paste it here."
+      };
+      renderSlotBody(slot);
+      if (slot.inputEl) slot.inputEl.focus();
+      return;
+    }
+    hideBatchError();
+    slot.error = null;
+    slot.inspecting = true;
+    const seq = ++slot.inspectSeq;
+    const controller = new AbortController();
+    slot.inspectController = controller;
+    renderSlotBody(slot);
+    syncSlotChrome(slot);
+    refreshBatchControls();
+
+    try {
+      const res = await api("/api/inspect", { method: "POST", body: { url: raw }, signal: controller.signal });
+      if (seq !== slot.inspectSeq) return;
+      slot.info = res.info;
+      slot.inputValue = res.info.url || raw;
+      if (slot.inputEl) slot.inputEl.value = slot.inputValue;
+      slot.error = null;
+      slot.jobId = null;
+      if (slot.info.source === "spotify") slot.mode = "audio";
+      slot.format = validAudioFormat(slot.format);
+      slot.quality = validQuality(slot.quality);
+      slot.inspecting = false;
+      slot.inspectController = null;
+      renderSlotBody(slot);
+      syncSlotChrome(slot);
+      announce(`Link ${index} loaded. ${slot.info.title || "Untitled"}`, `batch-link:${slot.id}:${slot.info.url}:${slot.info.title}`);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== slot.inspectSeq) return;
+      slot.info = null;
+      slot.error = payloadFromError(err);
+      slot.jobId = null;
+      slot.inspecting = false;
+      slot.inspectController = null;
+      renderSlotBody(slot);
+      syncSlotChrome(slot);
+    } finally {
+      if (seq === slot.inspectSeq) {
+        if (slot.inspecting) {
+          slot.inspecting = false;
+          slot.inspectController = null;
+          renderSlotBody(slot);
+          syncSlotChrome(slot);
+        }
+        refreshBatchControls();
+      }
+    }
+  }
+
+  function addBatchSlot() {
+    if (!state.batch.active || batchIsLocked()) return;
+    if (state.batch.slots.length >= MAX_BATCH_SLOTS) return;
+    hideBatchError();
+    const slot = makeBatchSlot({});
+    state.batch.slots.push(slot);
+    renderBatchSlots();
+    refreshBatchControls();
+    if (slot.inputEl) slot.inputEl.focus();
+    announce(`Link ${state.batch.slots.length} added.`, `batch-add:${slot.id}`);
+  }
+
+  function removeBatchSlot(slotId) {
+    if (!state.batch.active || batchIsLocked()) return;
+    const index = state.batch.slots.findIndex((slot) => slot.id === slotId);
+    if (index <= 0) return;
+    const [removed] = state.batch.slots.splice(index, 1);
+    if (removed) cancelSlotInspect(removed);
+    hideBatchError();
+    renderBatchSlots();
+    refreshBatchControls();
+    const target = state.batch.slots[Math.min(index, state.batch.slots.length - 1)];
+    if (target && target.inputEl) target.inputEl.focus();
+    announce(`Link ${index + 1} removed.`, `batch-remove:${removed ? removed.id : slotId}:${Date.now()}`);
+  }
+
+  async function handleBatchBrowse() {
+    if (!state.batch.active || state.batch.browseBusy || batchIsLocked()) return;
+    state.batch.browseBusy = true;
+    const label = el.batchBrowseBtn.querySelector(".btn-label");
+    el.batchBrowseBtn.disabled = true;
+    el.batchBrowseBtn.classList.add("is-busy");
+    if (label) label.textContent = "Choosing…";
+    try {
+      const res = await api("/api/pick-folder", {
+        method: "POST",
+        body: { initial: state.settings.output_dir }
+      });
+      if (res.path) {
+        const savedRes = await api("/api/settings", { method: "POST", body: { output_dir: res.path } });
+        const saved = savedRes.output_dir || (savedRes.settings && savedRes.settings.output_dir) || res.path;
+        state.settings.output_dir = saved;
+        state.destinationDirty = false;
+        el.destinationInput.value = saved;
+        hideDestError();
+        updatePreviewDestText();
+        updateOutputFolderPath();
+        showToast("Destination folder updated.", "success", 2600);
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}${payload.hint ? " " + payload.hint : ""}`, "error", 6500);
+    } finally {
+      state.batch.browseBusy = false;
+      el.batchBrowseBtn.classList.remove("is-busy");
+      if (label) label.textContent = "Change folder";
+      refreshBatchControls();
+    }
+  }
+
+  async function handleBatchDownload() {
+    if (!state.batch.active || batchIsLocked()) return;
+    hideBatchError();
+    const slots = state.batch.slots;
+    const selected = [];
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index];
+      if (!slotIsNonEmpty(slot)) continue;
+      if (!slot.info) {
+        showBatchError({
+          title: `Link ${index + 1} isn't loaded yet`,
+          message: `Inspect link ${index + 1} before starting the batch.`,
+          hint: "Paste the link, click Inspect on that slot, then try again."
+        });
+        if (slot.inputEl) slot.inputEl.focus();
+        return;
+      }
+      selected.push({ slot, index });
+    }
+    if (!selected.length) {
+      showBatchError({
+        title: "Add a link first",
+        message: "Every link slot is empty.",
+        hint: "Paste a link into a slot and click Inspect."
+      });
+      const first = slots.find((slot) => slot.inputEl);
+      if (first && first.inputEl) first.inputEl.focus();
+      return;
+    }
+    if (slots.some((slot) => slot.inspecting)) return;
+
+    const items = selected.map(({ slot }) => ({
+      url: slot.info.url,
+      mode: slot.info.source === "spotify" ? "audio" : (slot.mode === "audio" ? "audio" : "video"),
+      format: slot.mode === "audio" ? validAudioFormat(slot.format) : "mp4",
+      quality: slot.mode === "video" ? validQuality(slot.quality) : "Best"
+    }));
+    const outputDir = state.settings.output_dir || "";
+
+    state.batch.submitting = true;
+    refreshBatchControls();
+    try {
+      const res = await api("/api/jobs/batch", { method: "POST", body: { items, output_dir: outputDir } });
+      stopAllBatchPolling();
+      state.batch.jobs.clear();
+      el.batchJobs.replaceChildren();
+      for (const slot of state.batch.slots) slot.jobId = null;
+      state.batch.submitting = false;
+      const snapshots = Array.isArray(res.jobs) ? res.jobs : [];
+      snapshots.forEach((snapshot, index) => {
+        const target = selected[index];
+        if (!snapshot || !snapshot.job) return;
+        if (target) target.slot.jobId = snapshot.job.id;
+        adoptBatchSnapshot(snapshot, {
+          slotId: target ? target.slot.id : null,
+          awaitingSlotInfo: false
+        });
+      });
+      renderBatchSlots();
+      refreshBatchControls();
+      renderSession();
+      if (window.matchMedia("(max-width: 960px)").matches) {
+        try {
+          el.sessionPanel.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+        } catch (_err) { /* noop */ }
+      }
+    } catch (err) {
+      state.batch.submitting = false;
+      const payload = payloadFromError(err);
+      showBatchError(payload);
+      refreshBatchControls();
+      if (payload.code === "BATCH_LIMIT" || payload.code === "JOB_ACTIVE") refreshSettings();
+    }
+  }
+
+  // ── Batch mode: job cards and polling ────────────────────────────────────
+
+  function batchInfoFromJob(job) {
+    const items = Array.isArray(job.items) ? job.items : [];
+    const count = Math.max(Number(job.total_items) || 1, items.length);
+    return {
+      url: job.url || "",
+      title: job.title || "Preparing download",
+      creator: job.creator || "",
+      source: job.source || "web",
+      source_label: job.source_label || "Web",
+      kind: job.kind || "video",
+      kind_label: kindLabel(job.kind),
+      explicit: false,
+      duration: null,
+      thumbnail_url: job.thumbnail_url || "",
+      item_count: count,
+      items
+    };
+  }
+
+  function populateResumedSlot(entry, job) {
+    const slot = state.batch.slots.find((item) => item.id === entry.slotId);
+    if (!slot || slot.info) return;
+    slot.inputValue = job.url || "";
+    slot.info = batchInfoFromJob(job);
+    slot.mode = job.mode === "video" ? "video" : "audio";
+    if (slot.info.source === "spotify") slot.mode = "audio";
+    slot.format = validAudioFormat(job.format);
+    slot.quality = validQuality(job.quality);
+  }
+
+  function addBatchEntry(jobId) {
+    const existing = state.batch.jobs.get(jobId);
+    if (existing) return existing;
+    const entry = {
+      id: jobId,
+      job: null,
+      logs: [],
+      logSeq: 0,
+      pollToken: 0,
+      pollTimer: null,
+      pollFailures: 0,
+      retrying: false,
+      finishedNotified: null,
+      stageSig: "",
+      tracksSig: "",
+      ui: null,
+      slotId: null,
+      awaitingSlotInfo: false
+    };
+    state.batch.jobs.set(jobId, entry);
+    return entry;
+  }
+
+  function stopBatchEntryPoll(entry) {
+    if (!entry) return;
+    if (entry.pollTimer !== null) {
+      window.clearTimeout(entry.pollTimer);
+      entry.pollTimer = null;
+    }
+    entry.pollToken += 1;
+  }
+
+  function stopAllBatchPolling() {
+    for (const entry of state.batch.jobs.values()) stopBatchEntryPoll(entry);
+  }
+
+  function adoptBatchSnapshot(snapshot, options) {
+    const opts = options || {};
+    const job = snapshot.job;
+    const entry = addBatchEntry(job.id);
+    if (opts.slotId !== undefined) entry.slotId = opts.slotId;
+    if (opts.awaitingSlotInfo !== undefined) entry.awaitingSlotInfo = !!opts.awaitingSlotInfo;
+    entry.job = job;
+    entry.logs = Array.isArray(snapshot.logs) ? snapshot.logs.slice() : [];
+    entry.logSeq = typeof snapshot.next_after === "number"
+      ? snapshot.next_after
+      : (entry.logs.length ? entry.logs[entry.logs.length - 1].seq : 0);
+    entry.stageSig = "";
+    entry.tracksSig = "";
+    entry.finishedNotified = null;
+    entry.pollFailures = 0;
+    entry.retrying = false;
+    syncBatchJobsDom();
+    renderBatchJobCard(entry);
+    resetBatchLogs(entry);
+    if (isActiveStatus(job.status)) scheduleBatchPoll(entry, BATCH_POLL_MS);
+    else handleBatchEntryFinished(entry, job);
+    return entry;
+  }
+
+  function scheduleBatchPoll(entry, delay) {
+    if (!entry) return;
+    if (entry.pollTimer !== null) window.clearTimeout(entry.pollTimer);
+    const token = ++entry.pollToken;
+    entry.pollTimer = window.setTimeout(() => pollBatchEntry(entry, token), delay);
+  }
+
+  function applyBatchEntryPollSnapshot(entry, res) {
+    const job = res.job;
+    const newLogs = Array.isArray(res.logs) ? res.logs : [];
+    const accepted = [];
+    if (entry.job && entry.job.id !== job.id) {
+      entry.logs = [];
+      entry.logSeq = 0;
+      entry.stageSig = "";
+      entry.tracksSig = "";
+    }
+    for (const log of newLogs) {
+      if (!log || typeof log.seq !== "number") continue;
+      if (log.seq > entry.logSeq) {
+        entry.logs.push(log);
+        entry.logSeq = log.seq;
+        accepted.push(log);
+      }
+    }
+    if (accepted.length === 0 && typeof res.next_after === "number" && res.next_after > entry.logSeq) {
+      entry.logSeq = res.next_after;
+    }
+    entry.job = job;
+    if (!entry.ui) {
+      syncBatchJobsDom();
+      resetBatchLogs(entry);
+    } else {
+      renderBatchJobCard(entry);
+      appendBatchLogs(entry, accepted);
+    }
+    return accepted;
+  }
+
+  async function pollBatchEntry(entry, token) {
+    if (token !== entry.pollToken) return;
+    let res;
+    try {
+      res = await api(`/api/jobs/${encodeURIComponent(entry.id)}?after=${entry.logSeq}`);
+    } catch (err) {
+      if (token !== entry.pollToken) return;
+      const payload = payloadFromError(err);
+      if (payload.code === "JOB_NOT_FOUND") {
+        stopBatchEntryPoll(entry);
+        const slot = state.batch.slots.find((item) => item.jobId === entry.id);
+        state.batch.jobs.delete(entry.id);
+        if (slot) {
+          slot.jobId = null;
+          if (!slot.info) {
+            slot.error = {
+              title: "That download is no longer available",
+              message: "Ninaman Downloader doesn't have a record of this job anymore.",
+              hint: "Paste the link again and click Inspect to start a new download."
+            };
+          }
+        }
+        syncBatchJobsDom();
+        if (state.batch.active) {
+          renderBatchSlots();
+          refreshBatchControls();
+          renderBatchSession();
+        }
+        refreshSettings();
+        showToast("One of the downloads is no longer available.", "info", 5200);
+        return;
+      }
+      entry.pollFailures += 1;
+      if (entry.job && entry.pollFailures >= 2 && entry.ui) {
+        entry.ui.message.textContent = "Can't reach Ninaman Downloader. Retrying…";
+        entry.ui.progressDetail.textContent = payload.hint || payload.message;
+        entry.ui.progressDetail.hidden = false;
+      }
+      const delay = Math.min(3000, Math.round(300 * Math.pow(1.7, Math.min(entry.pollFailures, 6))));
+      entry.pollTimer = window.setTimeout(() => pollBatchEntry(entry, token), delay);
+      return;
+    }
+    if (token !== entry.pollToken) return;
+    entry.pollFailures = 0;
+    const job = res.job;
+    applyBatchEntryPollSnapshot(entry, res);
+    if (entry.awaitingSlotInfo) {
+      populateResumedSlot(entry, job);
+      entry.awaitingSlotInfo = false;
+      if (state.batch.active) renderBatchSlots();
+    }
+    if (state.batch.active) {
+      refreshBatchControls();
+      renderBatchSession();
+    }
+    if (isActiveStatus(job.status)) {
+      scheduleBatchPoll(entry, BATCH_POLL_MS);
+    } else {
+      entry.pollTimer = null;
+      handleBatchEntryFinished(entry, job);
+    }
+  }
+
+  function handleBatchEntryFinished(entry, job) {
+    const signature = `${job.id}:${job.status}`;
+    if (entry.finishedNotified === signature) return;
+    entry.finishedNotified = signature;
+    refreshSettings();
+    const label = shortTitle(job.title || "");
+    if (job.status === "completed") {
+      showToast(label ? `Download complete: ${label}.` : "Download complete.", "success", 4200);
+      announce(`Download complete. ${job.title || ""}`, `batch-finish:${signature}`);
+    } else if (job.status === "failed") {
+      const err = job.error || {};
+      showToast(`${err.title || "Download failed"}: ${err.message || job.message || ""}`, "error", 6800);
+      announce(`Download failed. ${job.title || ""}. ${err.title || ""}. ${err.message || ""} ${err.hint || ""}`, `batch-finish:${signature}`);
+    } else if (job.status === "canceled") {
+      announce(`Download canceled. ${job.title || ""}`, `batch-finish:${signature}`);
+    }
+  }
+
+  function syncBatchJobsDom() {
+    const container = el.batchJobs;
+    if (!container) return;
+    const known = new Set();
+    for (const [id, entry] of state.batch.jobs.entries()) {
+      known.add(id);
+      if (!entry.ui) {
+        const built = buildBatchJobCard(entry);
+        entry.ui = built.ui;
+        container.appendChild(built.root);
+        renderBatchJobCard(entry);
+        resetBatchLogs(entry);
+      }
+    }
+    for (const child of Array.from(container.children)) {
+      if (!known.has(child.dataset.jobId)) child.remove();
+    }
+  }
+
+  function renderBatchSession() {
+    const entries = Array.from(state.batch.jobs.values());
+    const hasJobs = entries.length > 0;
+    el.sessionBody.hidden = true;
+    el.sessionEmpty.hidden = hasJobs;
+    el.batchJobs.hidden = !hasJobs;
+    syncBatchJobsDom();
+    if (!hasJobs) {
+      el.sessionPanel.dataset.state = "idle";
+      el.statePill.dataset.state = "idle";
+      el.statePillText.textContent = "Idle";
+      return;
+    }
+
+    const activeEntries = entries.filter((entry) => !entry.job || isActiveStatus(entry.job.status));
+    const jobs = entries.map((entry) => entry.job).filter(Boolean);
+    let stateName = "idle";
+    let text = "Idle";
+    if (activeEntries.length > 0) {
+      stateName = "running";
+      const allCanceling = activeEntries.every((entry) => entry.job && entry.job.cancel_requested);
+      if (allCanceling) text = activeEntries.length > 1 ? `${activeEntries.length} canceling` : "Canceling";
+      else text = activeEntries.length > 1 ? `${activeEntries.length} downloading` : "Downloading";
+    } else {
+      const total = jobs.length;
+      const completedCount = jobs.filter((job) => job.status === "completed").length;
+      const anyFailed = jobs.some((job) => job.status === "failed");
+      if (anyFailed) {
+        stateName = "failed";
+        text = total > 1 ? "Some failed" : "Failed";
+      } else if (completedCount === total) {
+        stateName = "completed";
+        text = "Complete";
+      } else if (completedCount > 0) {
+        stateName = "completed";
+        text = `${completedCount} of ${total} complete`;
+      } else {
+        stateName = "canceled";
+        text = "Canceled";
+      }
+    }
+    el.sessionPanel.dataset.state = stateName;
+    el.statePill.dataset.state = stateName;
+    el.statePillText.textContent = text;
+  }
+
+  function buildBatchJobCard(entry) {
+    const root = document.createElement("article");
+    root.className = "batch-job";
+    root.dataset.jobId = entry.id;
+    root.dataset.status = "queued";
+
+    const head = document.createElement("header");
+    head.className = "batch-job-head";
+    const titles = document.createElement("div");
+    titles.className = "batch-job-titles";
+    const source = document.createElement("p");
+    source.className = "batch-job-source";
+    const title = document.createElement("h3");
+    title.className = "batch-job-title";
+    const detail = document.createElement("p");
+    detail.className = "batch-job-detail";
+    titles.append(source, title, detail);
+    const pill = document.createElement("span");
+    pill.className = "batch-job-pill";
+    pill.dataset.state = "queued";
+    pill.textContent = "Starting";
+    head.append(titles, pill);
+
+    const stages = document.createElement("ol");
+    stages.className = "stages batch-job-stages";
+    stages.setAttribute("aria-label", "Download stages");
+
+    const progress = document.createElement("div");
+    progress.className = "batch-job-progress";
+    const progressTop = document.createElement("div");
+    progressTop.className = "progress-top";
+    const percent = document.createElement("span");
+    percent.className = "progress-percent batch-job-percent";
+    percent.textContent = "0%";
+    const words = document.createElement("div");
+    words.className = "progress-words";
+    const message = document.createElement("p");
+    message.className = "progress-message";
+    message.textContent = "Starting download";
+    const progressDetail = document.createElement("p");
+    progressDetail.className = "progress-detail";
+    progressDetail.hidden = true;
+    words.append(message, progressDetail);
+    progressTop.append(percent, words);
+    const track = document.createElement("div");
+    track.className = "progress-track batch-job-track";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", "0");
+    track.setAttribute("aria-valuetext", "0% — Starting download");
+    track.setAttribute("aria-label", "Download progress");
+    const fill = document.createElement("div");
+    fill.className = "progress-fill";
+    const tick = document.createElement("span");
+    tick.className = "progress-tick";
+    tick.setAttribute("aria-hidden", "true");
+    fill.appendChild(tick);
+    track.appendChild(fill);
+    const stats = document.createElement("dl");
+    stats.className = "transfer-stats batch-job-stats";
+    stats.hidden = true;
+    const makeStat = (labelText) => {
+      const wrap = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = labelText;
+      const dd = document.createElement("dd");
+      dd.textContent = "—";
+      wrap.append(dt, dd);
+      stats.appendChild(wrap);
+      return dd;
+    };
+    const statBytes = makeStat("Downloaded");
+    const statSpeed = makeStat("Speed");
+    const statEta = makeStat("Time left");
+    progress.append(progressTop, track, stats);
+
+    const tracksDetails = document.createElement("details");
+    tracksDetails.className = "batch-job-tracks";
+    tracksDetails.hidden = true;
+    const tracksSummary = document.createElement("summary");
+    const tracksSummaryLabel = document.createElement("span");
+    tracksSummaryLabel.textContent = "Tracks";
+    const tracksCount = document.createElement("span");
+    tracksCount.className = "batch-tracks-count";
+    const tracksChevron = icon("chevron", "icon chevron");
+    tracksSummary.append(tracksSummaryLabel, tracksCount, tracksChevron);
+    const tracksList = document.createElement("ol");
+    tracksList.className = "job-track-list";
+    tracksDetails.append(tracksSummary, tracksList);
+
+    const errorBox = document.createElement("div");
+    errorBox.className = "job-error batch-job-error";
+    errorBox.setAttribute("role", "alert");
+    errorBox.hidden = true;
+    const errorHead = document.createElement("div");
+    errorHead.className = "job-error-head";
+    const errorTitle = document.createElement("p");
+    errorHead.append(icon("alert"), errorTitle);
+    const errorMessage = document.createElement("p");
+    errorMessage.className = "job-error-message";
+    const errorHint = document.createElement("p");
+    errorHint.className = "job-error-hint";
+    const errorDetail = document.createElement("details");
+    errorDetail.className = "job-error-detail";
+    const errorSummary = document.createElement("summary");
+    errorSummary.textContent = "Technical detail";
+    const errorRaw = document.createElement("pre");
+    errorDetail.append(errorSummary, errorRaw);
+    errorBox.append(errorHead, errorMessage, errorHint, errorDetail);
+
+    const actions = document.createElement("div");
+    actions.className = "job-actions batch-job-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-danger";
+    cancelBtn.hidden = true;
+    const cancelLabel = document.createElement("span");
+    cancelLabel.className = "btn-label";
+    cancelLabel.textContent = "Cancel download";
+    cancelBtn.appendChild(cancelLabel);
+    const openFolderBtn = document.createElement("button");
+    openFolderBtn.type = "button";
+    openFolderBtn.className = "btn btn-primary";
+    openFolderBtn.hidden = true;
+    const openFolderText = document.createElement("span");
+    openFolderText.textContent = "Open folder";
+    openFolderBtn.append(icon("folder"), openFolderText);
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn btn-secondary";
+    retryBtn.hidden = true;
+    const retryLabel = document.createElement("span");
+    retryLabel.textContent = "Try again";
+    retryBtn.append(icon("refresh"), retryLabel);
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "btn btn-secondary";
+    dismissBtn.hidden = true;
+    const dismissText = document.createElement("span");
+    dismissText.textContent = "Dismiss";
+    dismissBtn.appendChild(dismissText);
+    actions.append(cancelBtn, openFolderBtn, retryBtn, dismissBtn);
+
+    const logDetails = document.createElement("details");
+    logDetails.className = "log batch-job-log";
+    const logSummary = document.createElement("summary");
+    const logSummaryText = document.createElement("span");
+    logSummaryText.textContent = "Log";
+    logSummary.append(logSummaryText, icon("chevron", "icon chevron"));
+    const logLines = document.createElement("ol");
+    logLines.className = "log-lines";
+    logDetails.append(logSummary, logLines);
+
+    root.append(head, stages, progress, tracksDetails, errorBox, actions, logDetails);
+
+    cancelBtn.addEventListener("click", () => handleBatchCancel(entry.id));
+    openFolderBtn.addEventListener("click", () => revealBatchEntryFolder(entry.id));
+    retryBtn.addEventListener("click", () => handleBatchRetry(entry.id));
+    dismissBtn.addEventListener("click", () => handleBatchDismiss(entry.id));
+    logDetails.addEventListener("toggle", () => {
+      if (logDetails.open) logLines.scrollTop = logLines.scrollHeight;
+    });
+
+    return {
+      root,
+      ui: {
+        root, pill, source, title, detail, stages, percent, message, progressDetail, track, fill,
+        stats, statBytes, statSpeed, statEta, tracksDetails, tracksCount, tracksList, errorBox,
+        errorTitle, errorMessage, errorHint, errorDetail, errorRaw, actions, cancelBtn, cancelLabel,
+        openFolderBtn, retryBtn, retryLabel, dismissBtn, logDetails, logLines
+      }
+    };
+  }
+
+  function renderBatchJobCard(entry) {
+    const ui = entry.ui;
+    if (!ui) return;
+    const job = entry.job;
+    if (!job) {
+      ui.root.dataset.status = "queued";
+      ui.pill.dataset.state = "queued";
+      ui.pill.textContent = "Starting";
+      ui.source.textContent = "";
+      ui.title.textContent = "Preparing download";
+      ui.detail.textContent = "";
+      ui.detail.hidden = true;
+      ui.stages.replaceChildren();
+      entry.stageSig = "";
+      ui.percent.textContent = "0%";
+      ui.message.textContent = "Starting download";
+      ui.progressDetail.textContent = "";
+      ui.progressDetail.hidden = true;
+      ui.track.dataset.state = "queued";
+      ui.track.dataset.indeterminate = "true";
+      ui.track.setAttribute("aria-valuenow", "0");
+      ui.track.setAttribute("aria-valuetext", "0% — Starting download");
+      ui.fill.style.width = "0%";
+      ui.stats.hidden = true;
+      ui.tracksDetails.hidden = true;
+      ui.tracksList.replaceChildren();
+      entry.tracksSig = "";
+      ui.errorBox.hidden = true;
+      ui.actions.hidden = false;
+      ui.cancelBtn.hidden = false;
+      ui.cancelBtn.disabled = true;
+      ui.cancelBtn.classList.remove("is-busy");
+      ui.cancelLabel.textContent = "Cancel download";
+      ui.openFolderBtn.hidden = true;
+      ui.retryBtn.hidden = true;
+      ui.retryBtn.disabled = true;
+      ui.retryBtn.classList.remove("is-busy");
+      ui.retryLabel.textContent = "Try again";
+      ui.dismissBtn.hidden = true;
+      return;
+    }
+
+    ui.root.dataset.status = job.status;
+    let pillText = "Starting";
+    if (job.status === "queued") pillText = "Queued";
+    else if (job.status === "running") pillText = job.cancel_requested ? "Canceling" : "Downloading";
+    else if (job.status === "completed") pillText = "Complete";
+    else if (job.status === "failed") pillText = "Failed";
+    else if (job.status === "canceled") pillText = "Canceled";
+    ui.pill.dataset.state = job.status;
+    ui.pill.textContent = pillText;
+
+    ui.source.textContent = jobSourceLine(job);
+    ui.title.textContent = job.title || "Preparing download";
+    ui.title.title = job.title || "";
+    ui.detail.textContent = job.creator || "";
+    ui.detail.hidden = !job.creator;
+
+    const stages = Array.isArray(job.stages) ? job.stages : [];
+    const stageSignature = JSON.stringify([stages.map((stage) => [stage.key, stage.label]), job.stage, job.status]);
+    if (stageSignature !== entry.stageSig) {
+      entry.stageSig = stageSignature;
+      ui.stages.replaceChildren(buildBatchStagesFragment(job, stages));
+    }
+
+    const active = isActiveStatus(job.status);
+    const percent = job.status === "completed" ? 100 : clamp(Math.round(Number(job.progress) || 0), 0, 100);
+    const indeterminate = !!(job.indeterminate && active);
+    ui.percent.textContent = `${percent}%`;
+    ui.message.textContent = job.message || (job.status === "queued" ? "Starting download" : "");
+    ui.progressDetail.textContent = job.detail || "";
+    ui.progressDetail.hidden = !job.detail;
+    ui.track.dataset.state = job.status;
+    ui.track.dataset.indeterminate = indeterminate ? "true" : "false";
+    ui.track.setAttribute("aria-valuenow", String(percent));
+    ui.track.setAttribute("aria-valuetext", `${percent}% — ${job.message || "Download progress"}`);
+    ui.fill.style.width = `${percent}%`;
+
+    const hasStats = active && (
+      (job.bytes_downloaded !== null && job.bytes_downloaded !== undefined)
+      || (job.bytes_total !== null && job.bytes_total !== undefined)
+      || (job.speed !== null && job.speed !== undefined)
+    );
+    ui.stats.hidden = !hasStats;
+    if (hasStats) {
+      const downloaded = job.bytes_downloaded;
+      const total = job.bytes_total;
+      if (downloaded !== null && downloaded !== undefined && total !== null && total !== undefined) {
+        ui.statBytes.textContent = `${formatBytes(downloaded)} / ${formatBytes(total)}`;
+      } else if (downloaded !== null && downloaded !== undefined) {
+        ui.statBytes.textContent = formatBytes(downloaded);
+      } else if (total !== null && total !== undefined) {
+        ui.statBytes.textContent = `0 B / ${formatBytes(total)}`;
+      } else {
+        ui.statBytes.textContent = "—";
+      }
+      ui.statSpeed.textContent = formatSpeed(job.speed);
+      ui.statEta.textContent = formatEta(job.eta);
+    }
+
+    updateBatchTracks(entry, job);
+
+    const failed = job.status === "failed";
+    const canceled = job.status === "canceled";
+    const completed = job.status === "completed";
+    const hasError = !!(job.error && failed);
+    ui.errorBox.hidden = !hasError;
+    if (hasError) {
+      ui.errorTitle.textContent = job.error.title || "The download didn't finish";
+      ui.errorMessage.textContent = job.error.message || "";
+      ui.errorHint.textContent = job.error.hint || "";
+      ui.errorHint.hidden = !job.error.hint;
+      ui.errorRaw.textContent = job.error.detail || "";
+      ui.errorDetail.hidden = !job.error.detail;
+    }
+
+    const files = Array.isArray(job.files) ? job.files : [];
+    const showFolder = !active && (completed || files.length > 0);
+    ui.actions.hidden = false;
+    ui.cancelBtn.hidden = !active;
+    if (active) {
+      const canceling = !!job.cancel_requested;
+      ui.cancelBtn.disabled = canceling;
+      ui.cancelBtn.classList.toggle("is-busy", canceling);
+      ui.cancelLabel.textContent = canceling ? "Canceling…" : "Cancel download";
+    } else {
+      ui.cancelBtn.disabled = false;
+      ui.cancelBtn.classList.remove("is-busy");
+      ui.cancelLabel.textContent = "Cancel download";
+    }
+    ui.openFolderBtn.hidden = !showFolder;
+    const showRetry = failed || canceled;
+    ui.retryBtn.hidden = !showRetry;
+    if (showRetry) {
+      ui.retryBtn.disabled = !!entry.retrying;
+      ui.retryBtn.classList.toggle("is-busy", !!entry.retrying);
+      ui.retryLabel.textContent = entry.retrying ? "Starting…" : "Try again";
+    } else {
+      ui.retryBtn.disabled = false;
+      ui.retryBtn.classList.remove("is-busy");
+      ui.retryLabel.textContent = "Try again";
+    }
+    ui.dismissBtn.hidden = active;
+  }
+
+  function buildBatchStagesFragment(job, stages) {
+    const fragment = document.createDocumentFragment();
+    if (!stages.length) return fragment;
+    const currentIndex = effectiveStageIndex(job, stages);
+    stages.forEach((stage, index) => {
+      const visual = stageVisualState(job, index, stages, currentIndex);
+      const li = document.createElement("li");
+      li.className = "stage";
+      li.dataset.state = visual;
+      if (visual === STAGE_STATES.active || visual === STAGE_STATES.error) {
+        li.setAttribute("aria-current", "step");
+      }
+      const dot = document.createElement("span");
+      dot.className = "stage-dot";
+      if (visual === STAGE_STATES.done) {
+        dot.appendChild(icon("check"));
+      } else if (visual === STAGE_STATES.active) {
+        const spin = document.createElement("span");
+        spin.className = "stage-spin";
+        spin.setAttribute("aria-hidden", "true");
+        dot.appendChild(spin);
+      } else if (visual === STAGE_STATES.error) {
+        dot.appendChild(icon("x"));
+      } else {
+        dot.textContent = String(index + 1);
+      }
+      const label = document.createElement("span");
+      label.className = "stage-label";
+      label.textContent = stage.label || stage.key;
+      li.append(dot, label);
+      fragment.appendChild(li);
+    });
+    return fragment;
+  }
+
+  function updateBatchTracks(entry, job) {
+    const ui = entry.ui;
+    const items = Array.isArray(job.items) ? job.items : [];
+    const total = Math.max(Number(job.total_items) || 1, items.length);
+    if (total <= 1) {
+      ui.tracksDetails.hidden = true;
+      ui.tracksList.replaceChildren();
+      entry.tracksSig = "";
+      return;
+    }
+    ui.tracksDetails.hidden = false;
+    const doneCount = items.filter((item) => item.status === "done" || item.status === "skipped").length;
+    if (job.status === "completed") {
+      ui.tracksCount.textContent = `${formatCount(total)} saved`;
+    } else if (isActiveStatus(job.status)) {
+      const current = clamp((Number(job.current_item) || 0) + 1, 1, total);
+      ui.tracksCount.textContent = `${formatCount(current)} of ${formatCount(total)}`;
+    } else {
+      ui.tracksCount.textContent = `${formatCount(doneCount)} of ${formatCount(total)} saved`;
+    }
+
+    let start = 0;
+    let end = items.length;
+    if (items.length > 30) {
+      const currentIndex = clamp(Number(job.current_item) || 0, 0, Math.max(0, items.length - 1));
+      start = clamp(currentIndex - 4, 0, Math.max(0, items.length - 14));
+      end = Math.min(items.length, start + 14);
+    }
+    const visible = items.slice(start, end);
+    const signature = JSON.stringify([
+      total, start, end, job.status, Math.round(Number(job.current_item) || 0),
+      visible.map((item) => [
+        item.index, item.title, item.subtitle, item.status, item.status_label,
+        Math.round(Number(item.progress) || 0), Math.round(Number(item.duration) || 0)
+      ])
+    ]);
+    if (signature === entry.tracksSig) return;
+    entry.tracksSig = signature;
+
+    const fragment = document.createDocumentFragment();
+    if (start > 0) {
+      const more = document.createElement("li");
+      more.className = "job-track-more";
+      more.textContent = `… ${formatCount(start)} earlier tracks — see the activity log for details.`;
+      fragment.appendChild(more);
+    }
+    for (const item of visible) {
+      const li = document.createElement("li");
+      li.className = "job-track";
+      li.dataset.status = item.status || "pending";
+
+      const badge = document.createElement("span");
+      badge.className = "track-state";
+      badge.setAttribute("aria-hidden", "true");
+      if (item.status === "done" || item.status === "skipped") {
+        badge.appendChild(icon("check"));
+      } else if (item.status === "error" || item.status === "canceled") {
+        badge.appendChild(icon("x"));
+      } else if (item.status === "downloading" || item.status === "decoding" || item.status === "finishing" || item.status === "matching") {
+        const spin = document.createElement("span");
+        spin.className = "track-state-spin";
+        badge.appendChild(spin);
+      } else {
+        badge.textContent = String((Number(item.index) || 0) + 1);
+      }
+
+      const main = document.createElement("div");
+      main.className = "job-track-main";
+      const title = document.createElement("div");
+      title.className = "track-title";
+      title.textContent = item.title || `Track ${(Number(item.index) || 0) + 1}`;
+      title.title = title.textContent;
+      const sub = document.createElement("div");
+      sub.className = "track-sub";
+      const stateText = document.createElement("span");
+      stateText.className = "track-state-text";
+      stateText.textContent = item.subtitle ? `${item.subtitle} · ${item.status_label || "Waiting"}` : (item.status_label || "Waiting");
+      sub.appendChild(stateText);
+
+      const progressValue = clamp(Number(item.progress) || 0, 0, 100);
+      const isItemActive = item.status === "downloading" || item.status === "decoding" || item.status === "finishing" || item.status === "matching";
+      if (isItemActive) {
+        const mini = document.createElement("span");
+        mini.className = "track-mini";
+        const miniFill = document.createElement("span");
+        miniFill.className = "track-mini-fill";
+        miniFill.style.width = `${progressValue}%`;
+        mini.appendChild(miniFill);
+        sub.appendChild(mini);
+      }
+      main.append(title, sub);
+
+      const percent = document.createElement("span");
+      percent.className = "track-percent";
+      if (item.status === "done" || item.status === "skipped") percent.textContent = "100%";
+      else if (item.status === "pending") percent.textContent = "—";
+      else percent.textContent = `${Math.round(progressValue)}%`;
+
+      li.append(badge, main, percent);
+      fragment.appendChild(li);
+    }
+    if (end < items.length) {
+      const more = document.createElement("li");
+      more.className = "job-track-more";
+      more.textContent = `… ${formatCount(items.length - end)} more tracks queued.`;
+      fragment.appendChild(more);
+    } else if (end < total) {
+      const more = document.createElement("li");
+      more.className = "job-track-more";
+      more.textContent = `… ${formatCount(total - end)} more tracks to go.`;
+      fragment.appendChild(more);
+    }
+    ui.tracksList.replaceChildren(fragment);
+  }
+
+  function resetBatchLogs(entry) {
+    const ui = entry.ui;
+    if (!ui) return;
+    ui.logLines.replaceChildren();
+    for (const log of entry.logs) ui.logLines.appendChild(appendLogEntry(log));
+    if (ui.logDetails.open) ui.logLines.scrollTop = ui.logLines.scrollHeight;
+  }
+
+  function appendBatchLogs(entry, entries) {
+    const ui = entry.ui;
+    if (!ui || !entries || !entries.length) return;
+    const box = ui.logLines;
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    for (const log of entries) box.appendChild(appendLogEntry(log));
+    if (ui.logDetails.open && nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  async function handleBatchCancel(entryId) {
+    const entry = state.batch.jobs.get(entryId);
+    const job = entry && entry.job;
+    if (!entry || !job || !isActiveStatus(job.status) || job.cancel_requested) return;
+    if (entry.ui) {
+      entry.ui.cancelBtn.disabled = true;
+      entry.ui.cancelBtn.classList.add("is-busy");
+      entry.ui.cancelLabel.textContent = "Canceling…";
+    }
+    try {
+      const res = await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST", body: {} });
+      const current = state.batch.jobs.get(entryId);
+      if (current && current.job && current.job.id === job.id) {
+        current.job = Object.assign({}, current.job, res.job, { cancel_requested: true });
+        renderBatchJobCard(current);
+        if (state.batch.active) {
+          refreshBatchControls();
+          renderBatchSession();
+        }
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6000);
+      const current = state.batch.jobs.get(entryId);
+      if (current) {
+        renderBatchJobCard(current);
+        if (state.batch.active) {
+          refreshBatchControls();
+          renderBatchSession();
+        }
+      }
+    }
+  }
+
+  function revealBatchEntryFolder(entryId) {
+    const entry = state.batch.jobs.get(entryId);
+    const job = entry && entry.job;
+    if (!job) return;
+    const filePath = Array.isArray(job.files) && job.files.length ? job.files[0] : null;
+    revealFolder({ file_path: filePath, folder: job.output_dir });
+  }
+
+  async function handleBatchRetry(entryId) {
+    const old = state.batch.jobs.get(entryId);
+    if (!old || !old.job || old.retrying || isActiveStatus(old.job.status)) return;
+    const oldJob = old.job;
+    old.retrying = true;
+    renderBatchJobCard(old);
+    if (state.batch.active) refreshBatchControls();
+    try {
+      const body = {
+        url: oldJob.url,
+        mode: oldJob.mode === "audio" ? "audio" : "video",
+        format: oldJob.mode === "audio" ? oldJob.format : "mp4",
+        quality: oldJob.mode === "video" ? (oldJob.quality || "Best") : "Best",
+        output_dir: oldJob.output_dir
+      };
+      const res = await api("/api/jobs", { method: "POST", body });
+      const snapshot = res;
+      stopBatchEntryPoll(old);
+      state.batch.jobs.delete(old.id);
+      syncBatchJobsDom();
+      const linkedSlot = state.batch.slots.find((slot) => slot.jobId === old.id);
+      if (linkedSlot) linkedSlot.jobId = snapshot.job.id;
+      const fresh = adoptBatchSnapshot(snapshot, {
+        slotId: old.slotId || null,
+        awaitingSlotInfo: false
+      });
+      if (state.batch.active) {
+        refreshBatchControls();
+        renderBatchSession();
+        if (fresh.ui && isActiveStatus(snapshot.job.status)) fresh.ui.cancelBtn.focus();
+      }
+    } catch (err) {
+      old.retrying = false;
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+      if (state.batch.jobs.get(entryId) === old) {
+        renderBatchJobCard(old);
+        if (state.batch.active) {
+          refreshBatchControls();
+          renderBatchSession();
+        }
+      }
+      if (payload.code === "BATCH_LIMIT" || payload.code === "JOB_ACTIVE") refreshSettings();
+    }
+  }
+
+  function handleBatchDismiss(entryId) {
+    const entry = state.batch.jobs.get(entryId);
+    if (!entry || !entry.job || isActiveStatus(entry.job.status)) return;
+    stopBatchEntryPoll(entry);
+    state.batch.jobs.delete(entryId);
+    for (const slot of state.batch.slots) {
+      if (slot.jobId === entryId) slot.jobId = null;
+    }
+    syncBatchJobsDom();
+    if (state.batch.active) {
+      refreshBatchControls();
+      renderBatchSession();
+    }
+    announce("Download dismissed.", `batch-dismiss:${entryId}:${Date.now()}`);
+  }
+
+  function resumeBatchJobs(ids) {
+    setLinkMenuOpen(false);
+    stopAllBatchPolling();
+    state.batch.jobs.clear();
+    state.batch.slots = [];
+    state.batch.submitting = false;
+    state.batch.browseBusy = false;
+    state.batch.active = true;
+    el.batchJobs.replaceChildren();
+    hideBatchError();
+    el.batchResumeNote.hidden = false;
+    applyBatchVisibility(true);
+    for (const jobId of ids) {
+      const slot = makeBatchSlot({ jobId });
+      state.batch.slots.push(slot);
+      const entry = addBatchEntry(jobId);
+      entry.slotId = slot.id;
+      entry.awaitingSlotInfo = true;
+    }
+    renderBatchSlots();
+    refreshBatchControls();
+    renderSession();
+    for (const jobId of ids) {
+      const entry = state.batch.jobs.get(jobId);
+      if (entry) scheduleBatchPoll(entry, 0);
+    }
+  }
+
   // ── Settings and history ─────────────────────────────────────────────────
 
   function applySettings(payload, options) {
@@ -1496,7 +3295,9 @@
     const previous = state.settings;
     state.settings = {
       output_dir: payload.output_dir || previous.output_dir || "",
-      active_job_id: payload.active_job_id !== undefined ? payload.active_job_id : previous.active_job_id,
+      active_job_ids: Array.isArray(payload.active_job_ids)
+        ? payload.active_job_ids
+        : (Array.isArray(previous.active_job_ids) ? previous.active_job_ids : []),
       recent: Array.isArray(payload.recent) ? payload.recent : previous.recent || [],
       version: payload.version || previous.version || ""
     };
@@ -1660,6 +3461,15 @@
     el.dismissBtn.addEventListener("click", handleDismiss);
     el.clearHistoryBtn.addEventListener("click", handleClearHistory);
 
+    el.linkPlusBtn.addEventListener("click", () => {
+      setLinkMenuOpen(el.linkMoreMenu.hidden);
+    });
+    el.batchStartBtn.addEventListener("click", enterBatchMode);
+    el.batchAddBtn.addEventListener("click", addBatchSlot);
+    el.batchExitBtn.addEventListener("click", exitBatchMode);
+    el.batchDownloadBtn.addEventListener("click", handleBatchDownload);
+    el.batchBrowseBtn.addEventListener("click", handleBatchBrowse);
+
     el.logDetails.addEventListener("toggle", () => {
       if (el.logDetails.open) {
         el.logLines.scrollTop = el.logLines.scrollHeight;
@@ -1670,6 +3480,9 @@
       if (el.sitesDropdown.open && !el.sitesDropdown.contains(event.target)) {
         el.sitesDropdown.removeAttribute("open");
       }
+      if (!el.linkMoreMenu.hidden && !el.linkMore.contains(event.target)) {
+        setLinkMenuOpen(false);
+      }
     });
 
     document.addEventListener("keydown", (event) => {
@@ -1679,7 +3492,11 @@
         const summary = el.sitesDropdown.querySelector("summary");
         if (summary) summary.focus();
       }
-      if (!el.linkAlert.hidden) hideLinkAlert();
+      if (!el.linkMoreMenu.hidden) {
+        setLinkMenuOpen(false);
+        el.linkPlusBtn.focus();
+      }
+      if (!el.linkAlert.hidden && el.linkForm.hidden === false) hideLinkAlert();
     });
   }
 
@@ -1689,8 +3506,13 @@
     try {
       const settingsPayload = await api("/api/settings");
       applySettings(settingsPayload, { forceDestination: true });
-      if (settingsPayload.active_job_id) {
-        resumeJob(settingsPayload.active_job_id);
+      const activeIds = Array.isArray(settingsPayload.active_job_ids)
+        ? settingsPayload.active_job_ids.filter((id) => typeof id === "string" && id)
+        : [];
+      if (activeIds.length > 1) {
+        resumeBatchJobs(activeIds);
+      } else if (activeIds.length === 1) {
+        resumeJob(activeIds[0]);
       }
     } catch (err) {
       const payload = payloadFromError(err);

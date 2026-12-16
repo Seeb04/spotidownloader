@@ -52,6 +52,17 @@ python app.py --verbose        # print internal request logs
 5. Click **Download**. The Download panel shows the stage, percentage, speed, time left and, for playlists, the state of each track.
 6. When it finishes, click **Open folder** to reveal the saved file. Failed or cancelled jobs can be retried or dismissed.
 
+### Batch downloads
+
+The **+** button under the Link box opens a menu with **Batch download**. Choosing it switches the workspace into batch mode: the current link becomes **Link 1**, and an empty **Link 2** slot is added below it.
+
+- Each slot has its own link box, **Inspect** button, preview, and Audio/Video, format and quality controls. Paste a link and click **Inspect** in every slot you want to use.
+- **Add link** (the plus button at the bottom) adds another slot, up to five in total. Every added slot has a minus button to remove it. When there are five slots, the plus button is disabled and shows **5 of 5**.
+- Empty slots are ignored. A non-empty slot must be inspected before the batch can start. Two slots with the same link are rejected before anything starts.
+- **Change folder** changes the shared destination for the batch. The **Output folder** bar under the header always shows the folder that will be used.
+- **Download all (N)** starts every inspected, non-empty slot at the same time, up to five concurrent downloads. While they run, slot controls are locked, each slot shows a compact status (`Queued`, percentage, `Complete`, `Failed`, `Canceled`), and the Download panel shows one card per job with its own stages, progress, track list, error, log, **Cancel download**, **Open folder**, **Try again** and **Dismiss** actions.
+- Cancelling one job leaves the others running. **Exit batch** returns to the single-link view once no batch download is still active; finished cards can also be dismissed one at a time.
+
 ### File naming
 
 Every downloaded media file begins with `NinamanInititated`:
@@ -85,7 +96,7 @@ While FFmpeg runs without byte counts, the bar shows a striped purple animation.
 - Missing FFmpeg, private/age-restricted/region-blocked/removed media, network failures, rate limits, disk-full, locked files and unwritable folders each produce a plain title, an explanation and a suggested fix.
 - Spotify audio is matched from YouTube, preferring the artist's official channel or auto-generated Topic audio, then scoring title similarity, duration and popularity.
 - If Spotify's image CDN is unavailable, the preview uses a plain initials tile. Downloads still try the iTunes Search API for album names and cover art; if neither artwork source can be reached, the file is saved with its text tags and without embedded art.
-- One download runs at a time.
+- Single mode runs one download at a time. Batch mode runs up to five downloads at once; a sixth job is rejected until one finishes or is cancelled. Identical links inside one batch are rejected before any job starts.
 - Private, age-restricted, members-only and DRM-protected media are not supported. Only download content you have the right to save.
 
 ## Development
@@ -127,15 +138,18 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 94 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 100 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 
 - YouTube audio (MP3, OGG, WAV) and video (MP4) downloads, verifying embedded tags and cover art.
 - Spotify track downloads to MP3, M4A, FLAC, OGG, Opus and WAV, verifying album/date/track/genre tags and embedded cover art.
+- A mixed batch with a YouTube video, YouTube audio and a Spotify track running together, verifying concurrent progress, the filename prefix, tags and cover art for all three files.
+- Two Spotify tracks downloaded together in one batch, each with its own progress, filename, album tags and embedded cover art.
+- A live browser run through the batch UI downloaded a YouTube audio track and a Spotify track together, showing both job cards, updating **Recent downloads**, and restoring the original single-link preview after **Exit batch**.
 - Multi-track Spotify cancellation and 182-item YouTube playlist cancellation with temporary-file cleanup.
 - Real desktop window launch from `.venv`, native window close and clean exit with the internal port released.
-- Playwright checks at desktop, tablet and mobile widths, including error, destination, cancel, retry and dismiss flows.
+- Playwright checks at desktop, tablet and mobile widths, including single-link error, destination, cancel, retry and dismiss flows, plus batch slots, duplicate rejection, five concurrent job cards, per-job cancel and retry, reload resume, and exit back to single mode.
 - PyInstaller build (verified before build artifacts were removed for Git): native launch, YouTube/Spotify downloads with the filename prefix and metadata, and clean window-close exit.
 
 ## Packaging

@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import uuid
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -570,6 +571,10 @@ class _YtDlpJob:
         self.finished = False
         self.fields_set = False
         self.touched_paths: set[str] = set()
+        # A private filename for yt-dlp's playlist-level cover image. Without
+        # this, a playlist job sharing a folder with other batch jobs could not
+        # tell its own cover residue apart from another job's item thumbnail.
+        self.playlist_cover_token = uuid.uuid4().hex[:12]
         try:
             self.preexisting_names = {entry.name for entry in Path(opts["output_dir"]).iterdir()}
         except OSError:
@@ -616,14 +621,14 @@ class _YtDlpJob:
                 except OSError:
                     pass
         # yt-dlp's writethumbnail option can also drop a playlist-level cover
-        # image next to the downloads. Any new image in the destination that
-        # wasn't there before this job and isn't a saved media file is residue.
+        # image next to the downloads. It uses this job's private template, so
+        # cleaning only that token's files never touches another concurrent
+        # job's item thumbnail in the same batch folder.
+        pattern = f".ninaman-playlist-cover-{self.playlist_cover_token}.*"
         try:
-            for entry in Path(self.opts["output_dir"]).iterdir():
-                if not entry.is_file() or entry.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
-                    continue
+            for entry in Path(self.opts["output_dir"]).glob(pattern):
                 key = str(entry)
-                if entry.name in self.preexisting_names or key in self.files_added or key in seen:
+                if key in seen or key in self.files_added or not entry.is_file():
                     continue
                 seen.add(key)
                 try:
@@ -917,7 +922,10 @@ def _build_ytdlp_options(job: _YtDlpJob, yt_dlp: Any, ffmpeg_exe: str) -> dict[s
     out_dir = Path(job.opts["output_dir"])
 
     options: dict[str, Any] = {
-        "outtmpl": str(out_dir / f"{FILENAME_PREFIX} - %(title)s.%(ext)s"),
+        "outtmpl": {
+            "default": str(out_dir / f"{FILENAME_PREFIX} - %(title)s.%(ext)s"),
+            "pl_thumbnail": str(out_dir / f".ninaman-playlist-cover-{job.playlist_cover_token}.%(ext)s"),
+        },
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -1123,71 +1131,51 @@ def _find_audio_match(title: str, artists: str, duration: int | None) -> str | N
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-_spotdl_lock = threading.RLock()
-_spotdl_session: Any = None
-_spotdl_session_error: Exception | None = None
-
-
 def _spotdl_output_template(output_dir: Path) -> str:
     return str(output_dir / f"{FILENAME_PREFIX} - {{artists}} - {{title}}.{{output-ext}}")
 
 
-def _get_spotdl_session(output_dir: Path, fmt: str, ffmpeg_exe: str) -> Any:
-    """Return a reused spotDL instance with per-job settings updated."""
+def _create_spotdl_downloader(output_dir: Path, fmt: str, ffmpeg_exe: str) -> Any:
+    """Create an isolated spotDL downloader for a single job.
 
-    global _spotdl_session, _spotdl_session_error
-    with _spotdl_lock:
-        settings: dict[str, Any] = {
-            "format": fmt,
-            "bitrate": "320k",
-            "output": _spotdl_output_template(output_dir),
-            "log_level": "ERROR",
-            "simple_tui": True,
-            "threads": 1,
-            "overwrite": "skip",
-            "lyrics_providers": [],
-            "skip_album_art": True,
-            "ffmpeg": ffmpeg_exe,
-        }
-        if _spotdl_session is not None:
-            downloader = _spotdl_session.downloader
-            downloader.settings.update(settings)
-            downloader.scan_formats = [fmt]
-            downloader.ffmpeg = ffmpeg_exe
-            return _spotdl_session
-        if _spotdl_session_error is not None:
-            raise AppError(
-                "SPOTDL_UNAVAILABLE",
-                "spotDL couldn't start",
-                "Ninaman Downloader uses spotDL to convert and tag Spotify tracks, but its downloader couldn't be initialized.",
-                "Reinstall spotDL (python -m pip install --upgrade spotdl), then restart Ninaman Downloader.",
-                detail=str(_spotdl_session_error),
-                status=503,
-            ) from _spotdl_session_error
-        try:
-            from spotdl import Spotdl  # type: ignore
-            from spotdl.utils.config import SPOTIFY_OPTIONS  # type: ignore
+    Each job needs its own event loop and progress callback. The high-level
+    ``Spotdl`` facade calls ``SpotifyClient.init`` which is a one-time global,
+    so concurrent jobs use the lower-level ``Downloader`` directly; this is
+    safe because our engine supplies the download URL and metadata itself.
+    """
 
-            logging.getLogger("spotdl").addHandler(logging.NullHandler())
-            _spotdl_session = Spotdl(
-                client_id=SPOTIFY_OPTIONS["client_id"],
-                client_secret=SPOTIFY_OPTIONS["client_secret"],
-                downloader_settings=settings,
-            )
-            # web_ui=True makes spotDL's progress callbacks report real
-            # byte-based percentages instead of a flat 70%.
-            _spotdl_session.downloader.progress_handler.web_ui = True
-            return _spotdl_session
-        except Exception as exc:
-            _spotdl_session_error = exc
-            raise AppError(
-                "SPOTDL_UNAVAILABLE",
-                "spotDL couldn't start",
-                "Ninaman Downloader uses spotDL to convert and tag Spotify tracks, but its downloader couldn't be initialized.",
-                "Reinstall spotDL (python -m pip install --upgrade spotdl), then restart Ninaman Downloader.",
-                detail=str(exc),
-                status=503,
-            ) from exc
+    settings: dict[str, Any] = {
+        "format": fmt,
+        "bitrate": "320k",
+        "output": _spotdl_output_template(output_dir),
+        "log_level": "ERROR",
+        "simple_tui": True,
+        "threads": 1,
+        "overwrite": "skip",
+        "lyrics_providers": [],
+        "skip_album_art": True,
+        "ffmpeg": ffmpeg_exe,
+    }
+    try:
+        from spotdl.download.downloader import Downloader  # type: ignore
+
+        spotdl_logger = logging.getLogger("spotdl")
+        if not any(isinstance(handler, logging.NullHandler) for handler in spotdl_logger.handlers):
+            spotdl_logger.addHandler(logging.NullHandler())
+        downloader = Downloader(settings=settings)
+        # web_ui=True makes spotDL's progress callbacks report real
+        # byte-based percentages instead of a flat 70%.
+        downloader.progress_handler.web_ui = True
+        return downloader
+    except Exception as exc:
+        raise AppError(
+            "SPOTDL_UNAVAILABLE",
+            "spotDL couldn't start",
+            "Ninaman Downloader uses spotDL to convert and tag Spotify tracks, but its downloader couldn't be initialized.",
+            "Reinstall spotDL (python -m pip install --upgrade spotdl), then restart Ninaman Downloader.",
+            detail=str(exc),
+            status=503,
+        ) from exc
 
 
 class _SpotdlState:
@@ -1451,17 +1439,11 @@ def _run_spotify_job(ctx: Any, opts: dict[str, Any]) -> dict[str, Any] | None:
         indeterminate=False,
     )
 
-    # Prepare spotDL and state for the conversion phase.
+    # Prepare an isolated spotDL downloader and state for the conversion phase.
     state = _SpotdlState(ctx, info, total, fmt)
-    try:
-        session = _get_spotdl_session(out_dir, fmt, ffmpeg_exe)
-    except AppError:
-        raise
-    downloader = session.downloader
-    # spotDL's downloader owns one asyncio loop created on the first job's
-    # worker thread. Each job runs on a new thread, so make that loop the
-    # current one here; otherwise asyncio.get_event_loop() inside spotDL
-    # raises "There is no current event loop in thread".
+    downloader = _create_spotdl_downloader(out_dir, fmt, ffmpeg_exe)
+    # Each downloader owns its own asyncio loop. Make that loop current on
+    # this worker thread so asyncio.get_event_loop() calls inside spotDL work.
     try:
         asyncio.set_event_loop(downloader.loop)
     except Exception:

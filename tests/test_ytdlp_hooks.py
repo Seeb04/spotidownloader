@@ -137,8 +137,10 @@ class YtHelpersTests(unittest.TestCase):
         self.assertEqual(opts["postprocessors"][0]["preferredcodec"], "wav")
         self.assertTrue(any(pp["key"] == "FFmpegMetadata" for pp in opts["postprocessors"]))
         self.assertFalse(any(pp["key"] == "EmbedThumbnail" for pp in opts["postprocessors"]))
-        self.assertTrue(opts["outtmpl"].endswith(f"{FILENAME_PREFIX} - %(title)s.%(ext)s"))
-        self.assertEqual(Path(opts["outtmpl"]).name, f"{FILENAME_PREFIX} - %(title)s.%(ext)s")
+        self.assertIsInstance(opts["outtmpl"], dict)
+        self.assertTrue(opts["outtmpl"]["default"].endswith(f"{FILENAME_PREFIX} - %(title)s.%(ext)s"))
+        self.assertEqual(Path(opts["outtmpl"]["default"]).name, f"{FILENAME_PREFIX} - %(title)s.%(ext)s")
+        self.assertEqual(Path(opts["outtmpl"]["pl_thumbnail"]).name, f".ninaman-playlist-cover-{job.playlist_cover_token}.%(ext)s")
 
         ctx = FakeCtx()
         job = _YtDlpJob(ctx, {"mode": "audio", "format": "mp3", "quality": "Best", "output_dir": tempfile.gettempdir(), "url": "https://www.youtube.com/watch?v=abc123", "kind": "video", "item_count": 1})
@@ -284,17 +286,21 @@ class YtDlpSingleHooksTests(unittest.TestCase):
         ytdl.write_text("state", encoding="utf-8")
         track_thumb = tmp / "Track One.webp"
         track_thumb.write_bytes(b"thumb")
-        playlist_thumb = tmp / "Playlist.jpg"
+        playlist_thumb = tmp / f".ninaman-playlist-cover-{job.playlist_cover_token}.jpg"
         playlist_thumb.write_bytes(b"playlist cover")
+        # A different concurrent job's freshly written cover must be left alone.
+        other_job_thumb = tmp / "Another Track.webp"
+        other_job_thumb.write_bytes(b"other job thumb")
         job.touched_paths.add(str(tmp / "Track One.webm"))
         removed = job.cleanup_partials()
         self.assertFalse(part.exists())
         self.assertFalse(ytdl.exists())
         self.assertFalse(track_thumb.exists())
         self.assertFalse(playlist_thumb.exists())
+        self.assertTrue(other_job_thumb.exists())
         self.assertTrue(preexisting.exists())
         self.assertTrue(final.exists())
-        self.assertEqual({Path(item).name for item in removed}, {"Track One.webm.part", "Track One.webm.ytdl", "Track One.webp", "Playlist.jpg"})
+        self.assertEqual({Path(item).name for item in removed}, {"Track One.webm.part", "Track One.webm.ytdl", "Track One.webp", playlist_thumb.name})
 
 
 class YtDlpCollectionHooksTests(unittest.TestCase):

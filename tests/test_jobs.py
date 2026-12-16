@@ -8,7 +8,7 @@ from pathlib import Path
 from cadence.config import ConfigStore
 from cadence.downloader import _remember_inspect, clear_inspect_cache
 from cadence.errors import AppError, DownloadCancelled
-from cadence.jobs import JobManager
+from cadence.jobs import MAX_ACTIVE_JOBS, JobManager
 
 
 def wait_until(predicate, timeout=4.0, interval=0.02):
@@ -90,7 +90,7 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual(len(recent), 1)
         self.assertEqual(recent[0]["title"], "Test Song")
         self.assertEqual(recent[0]["status"], "completed")
-        self.assertIsNone(manager.active_job_id())
+        self.assertEqual(manager.active_job_ids(), [])
         self.assertEqual(manager.get_logs(job["id"])[-1]["level"], "success")
 
     def test_failure_produces_friendly_error_and_history(self):
@@ -116,7 +116,7 @@ class JobManagerTests(unittest.TestCase):
         recent = self.store.recent()
         self.assertEqual(recent[0]["status"], "failed")
         self.assertEqual(recent[0]["error"]["code"], "TEST_FAILURE")
-        self.assertIsNone(manager.active_job_id())
+        self.assertEqual(manager.active_job_ids(), [])
 
     def test_cancel_stops_job_and_keeps_partial_file_out_of_history(self):
         started = threading.Event()
@@ -142,37 +142,151 @@ class JobManagerTests(unittest.TestCase):
         self.assertIsNone(final_job["error"])
         self.assertEqual(self.store.recent(), [])
         self.assertEqual(snapshot["logs"][-1]["level"], "warn")
-        self.assertEqual(manager.active_job_id(), None)
+        self.assertEqual(manager.active_job_ids(), [])
 
-    def test_only_one_job_can_run_at_a_time(self):
+    def test_five_jobs_run_concurrently_and_sixth_is_rejected(self):
         release = threading.Event()
+        started = 0
+        started_lock = threading.Lock()
 
         def runner(ctx, opts):
-            name = "fast.mp3"
-            if "slow" in opts["url"]:
-                name = "slow.mp3"
+            nonlocal started
+            slug = opts["url"].rsplit("/", 1)[-1]
+            if "slow" in slug:
+                with started_lock:
+                    started += 1
                 while not release.is_set():
                     ctx.check_cancelled()
                     time.sleep(0.01)
-            path = Path(opts["output_dir"]) / name
+            path = Path(opts["output_dir"]) / f"{slug}.mp3"
             path.write_bytes(b"x")
             ctx.add_file(str(path))
             return None
 
         manager = self.make_manager(runner)
-        slow = manager.create_job(url="https://example.com/slow", mode="audio", format="mp3")
-        self.assertTrue(wait_until(lambda: manager.get_job(slow["id"], 0)["job"]["status"] == "running"))
+        jobs = [manager.create_job(url=f"https://example.com/slow-{i}", mode="audio", format="mp3") for i in range(MAX_ACTIVE_JOBS)]
+        self.assertEqual(MAX_ACTIVE_JOBS, 5)
+        self.assertTrue(wait_until(lambda: started == MAX_ACTIVE_JOBS))
+        self.assertEqual(len(manager.active_job_ids()), MAX_ACTIVE_JOBS)
         with self.assertRaises(AppError) as ctx:
-            manager.create_job(url="https://example.com/fast", mode="audio", format="mp3")
-        self.assertEqual(ctx.exception.code, "JOB_ACTIVE")
+            manager.create_job(url="https://example.com/extra", mode="audio", format="mp3")
+        self.assertEqual(ctx.exception.code, "BATCH_LIMIT")
         self.assertEqual(ctx.exception.status, 409)
         release.set()
-        final = wait_until(lambda: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(slow["id"], 0)))
-        self.assertIsNotNone(final)
-        # Now another job is accepted.
+        for job in jobs:
+            final = wait_until(lambda job_id=job["id"]: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(job_id, 0)))
+            self.assertIsNotNone(final)
+        self.assertEqual(manager.active_job_ids(), [])
         fast = manager.create_job(url="https://example.com/fast", mode="audio", format="mp3")
         done = wait_until(lambda: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(fast["id"], 0)))
         self.assertIsNotNone(done)
+
+    def test_cancelling_one_job_leaves_other_jobs_running(self):
+        release = threading.Event()
+        started = 0
+        lock = threading.Lock()
+
+        def runner(ctx, opts):
+            nonlocal started
+            with lock:
+                started += 1
+            while True:
+                ctx.check_cancelled()
+                if release.is_set():
+                    break
+                time.sleep(0.01)
+            path = Path(opts["output_dir"]) / f"{opts['url'].rsplit('/', 1)[-1]}.mp3"
+            path.write_bytes(b"x")
+            ctx.add_file(str(path))
+            return None
+
+        manager = self.make_manager(runner)
+        jobs = [manager.create_job(url=f"https://example.com/job-{i}", mode="audio", format="mp3") for i in range(3)]
+        self.assertTrue(wait_until(lambda: started == 3))
+        manager.cancel_job(jobs[1]["id"])
+        canceled = wait_until(lambda: (lambda s: s if s["job"]["status"] == "canceled" else None)(manager.get_job(jobs[1]["id"], 0)))
+        self.assertIsNotNone(canceled)
+        self.assertEqual(manager.get_job(jobs[0]["id"], 0)["job"]["status"], "running")
+        self.assertEqual(manager.get_job(jobs[2]["id"], 0)["job"]["status"], "running")
+        release.set()
+        for index in (0, 2):
+            done = wait_until(lambda job_id=jobs[index]["id"]: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(job_id, 0)))
+            self.assertIsNotNone(done)
+
+    def test_batch_creation_validates_every_item_before_starting_any(self):
+        started = []
+        manager = self.make_manager(lambda ctx, opts: started.append(opts["url"]))
+
+        def items(*urls, **overrides):
+            return [{"url": url, "mode": "audio", "format": "mp3", "quality": "Best", **overrides} for url in urls]
+
+        with self.assertRaises(AppError) as ctx:
+            manager.create_batch_jobs(items("https://example.com/a", "https://example.com/a"))
+        self.assertEqual(ctx.exception.code, "DUPLICATE_URL")
+        self.assertIn("Link 2", ctx.exception.message)
+        self.assertEqual(manager._jobs, {})
+
+        with self.assertRaises(AppError) as ctx:
+            manager.create_batch_jobs(items("https://example.com/a", "https://example.com/b", "https://example.com/c", "https://example.com/d", "https://example.com/e", "https://example.com/f"))
+        self.assertEqual(ctx.exception.code, "INVALID_BATCH")
+
+        with self.assertRaises(AppError) as ctx:
+            manager.create_batch_jobs([{"url": "https://example.com/a", "mode": "audio", "format": "mp3"}, {"url": "https://example.com/b", "mode": "audio", "format": "nope"}])
+        self.assertEqual(ctx.exception.code, "INVALID_FORMAT")
+        self.assertTrue(ctx.exception.title.startswith("Link 2:"))
+        self.assertEqual(manager._jobs, {})
+        self.assertEqual(manager.active_job_ids(), [])
+        self.assertEqual(started, [])
+
+    def test_batch_respects_available_slots(self):
+        release = threading.Event()
+
+        def runner(ctx, opts):
+            while not release.is_set():
+                ctx.check_cancelled()
+                time.sleep(0.01)
+            path = Path(opts["output_dir"]) / f"{opts['url'].rsplit('/', 1)[-1]}.mp3"
+            path.write_bytes(b"x")
+            ctx.add_file(str(path))
+            return None
+
+        manager = self.make_manager(runner)
+        for i in range(4):
+            manager.create_job(url=f"https://example.com/single-{i}", mode="audio", format="mp3")
+        with self.assertRaises(AppError) as ctx:
+            manager.create_batch_jobs([{"url": "https://example.com/one", "mode": "audio", "format": "mp3"}, {"url": "https://example.com/two", "mode": "audio", "format": "mp3"}])
+        self.assertEqual(ctx.exception.code, "BATCH_LIMIT")
+        self.assertEqual(len(manager.active_job_ids()), 4)
+        batch = manager.create_batch_jobs([{"url": "https://example.com/one", "mode": "audio", "format": "mp3"}])
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(len(manager.active_job_ids()), 5)
+        release.set()
+        self.assertTrue(wait_until(lambda: manager.active_job_ids() == []))
+
+    def test_shutdown_cancels_every_active_job(self):
+        started = 0
+        lock = threading.Lock()
+
+        def runner(ctx, opts):
+            nonlocal started
+            with lock:
+                started += 1
+            while True:
+                ctx.check_cancelled()
+                time.sleep(0.01)
+
+        manager = self.make_manager(runner)
+        batch = manager.create_batch_jobs([
+            {"url": "https://example.com/one", "mode": "audio", "format": "mp3"},
+            {"url": "https://example.com/two", "mode": "audio", "format": "mp3"},
+            {"url": "https://example.com/three", "mode": "audio", "format": "mp3"},
+        ])
+        self.assertTrue(wait_until(lambda: started == 3))
+        manager.shutdown()
+        for job in batch:
+            final = wait_until(lambda job_id=job["id"]: (lambda s: s if s["job"]["status"] == "canceled" else None)(manager.get_job(job_id, 0)))
+            self.assertIsNotNone(final, "shutdown did not cancel every active job")
+        self.assertEqual(manager.active_job_ids(), [])
 
     def test_validation_errors_are_friendly(self):
         manager = self.make_manager(lambda ctx, opts: None)

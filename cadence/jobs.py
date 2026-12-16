@@ -29,6 +29,8 @@ _UNSET = object()
 _MAX_JOBS_IN_MEMORY = 25
 _MAX_LOGS = 400
 _ACTIVE_STATUSES = ("queued", "running")
+MAX_ACTIVE_JOBS = 5
+MAX_BATCH_ITEMS = 5
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
@@ -141,8 +143,7 @@ class JobManager:
         self._logs: dict[str, list[dict[str, Any]]] = {}
         self._log_seq: dict[str, int] = {}
         self._cancel_events: dict[str, threading.Event] = {}
-        self._active_id: str | None = None
-        self._thread: threading.Thread | None = None
+        self._active_ids: set[str] = set()
 
     # ── Settings helpers ────────────────────────────────────────────────────
 
@@ -150,16 +151,16 @@ class JobManager:
         path = _prepare_output_dir(raw, self.store.get_output_dir())
         return self.store.set_output_dir(str(path))
 
-    def active_job_id(self) -> str | None:
+    def active_job_ids(self) -> list[str]:
         with self._lock:
-            return self._active_id
+            return sorted(self._active_ids)
 
     def settings_payload(self) -> dict[str, Any]:
         with self._lock:
-            active = self._active_id
+            active = sorted(self._active_ids)
         return {
             "output_dir": self.store.get_output_dir(),
-            "active_job_id": active,
+            "active_job_ids": active,
             "recent": self.store.recent(),
             "version": __version__,
         }
@@ -192,7 +193,7 @@ class JobManager:
 
     # ── Creating and cancelling jobs ─────────────────────────────────────────
 
-    def create_job(self, *, url: str, mode: str = "video", format: str = "mp3", quality: str = "Best", output_dir: str | None = None) -> dict[str, Any]:
+    def _normalize_job_request(self, *, url: Any, mode: Any, format: Any, quality: Any) -> dict[str, Any]:
         norm = normalize_url(url)
         spotify = is_spotify_url(norm)
         if spotify:
@@ -229,81 +230,141 @@ class JobManager:
         else:
             quality_value = None
 
-        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
+        return {"url": norm, "spotify": spotify, "mode": mode_value, "format": fmt_value, "quality": quality_value}
+
+    def _capacity_error(self, needed: int = 1) -> AppError:
+        active = len(self._active_ids)
+        free = max(0, MAX_ACTIVE_JOBS - active)
+        if needed <= 1 and free == 0:
+            title = f"{MAX_ACTIVE_JOBS} downloads are already running"
+            message = f"Ninaman Downloader can download up to {MAX_ACTIVE_JOBS} items at once."
+        else:
+            title = "Not enough download slots"
+            slots_word = "slot" if free == 1 else "slots"
+            verb = "remains" if free == 1 else "remain"
+            message = f"{active} of {MAX_ACTIVE_JOBS} download slots are in use, so only {free} {slots_word} {verb}."
+        hint = "Wait for a download to finish or cancel one, then try again."
+        return AppError("BATCH_LIMIT", title, message, hint, status=409)
+
+    def _create_job_locked(self, request: dict[str, Any], out_path: Path) -> tuple[dict[str, Any], JobContext, dict[str, Any]]:
+        norm = request["url"]
+        mode_value = request["mode"]
+        fmt_value = request["format"]
+        quality_value = request["quality"]
         inspect_info = peek_inspect_cache(norm)
+        seeded = seed_from_inspect(inspect_info, norm, mode_value, fmt_value, quality_value or "Best", str(out_path))
+        job_id = uuid.uuid4().hex[:12]
+        created = now_iso()
+        stages = seeded["stages"]
+        job: dict[str, Any] = {
+            "id": job_id,
+            "url": norm,
+            "source": seeded["source"],
+            "source_label": seeded["source_label"],
+            "kind": seeded["kind"],
+            "title": seeded["title"],
+            "creator": seeded["creator"],
+            "thumbnail_url": seeded["thumbnail_url"],
+            "mode": mode_value,
+            "format": fmt_value,
+            "quality": quality_value,
+            "output_dir": str(out_path),
+            "status": "queued",
+            "stage": stages[0]["key"] if stages else "fetching",
+            "stages": copy.deepcopy(stages),
+            "progress": 0.0,
+            "indeterminate": False,
+            "message": "Starting download",
+            "detail": "Getting things ready…",
+            "bytes_downloaded": None,
+            "bytes_total": None,
+            "speed": None,
+            "eta": None,
+            "current_item": 0,
+            "total_items": int(seeded.get("total_items") or 1),
+            "items": copy.deepcopy(seeded.get("items") or []),
+            "files": [],
+            "error": None,
+            "cancel_requested": False,
+            "created_at": created,
+            "started_at": None,
+            "finished_at": None,
+        }
+        self._jobs[job_id] = job
+        self._logs[job_id] = []
+        self._log_seq[job_id] = 0
+        cancel_event = threading.Event()
+        self._cancel_events[job_id] = cancel_event
+        self._active_ids.add(job_id)
+        ctx = JobContext(self, job_id, cancel_event)
+        engine_opts = {
+            "url": norm,
+            "source": job["source"],
+            "mode": mode_value,
+            "format": fmt_value,
+            "quality": quality_value,
+            "output_dir": str(out_path),
+            "kind": job["kind"],
+            "item_count": job["total_items"],
+        }
+        return job, ctx, engine_opts
 
+    def _start_job_thread(self, job_id: str, ctx: JobContext, engine_opts: dict[str, Any]) -> None:
+        thread = threading.Thread(target=self._run_job, args=(job_id, ctx, engine_opts), daemon=True, name=f"cadence-job-{job_id}")
+        thread.start()
+
+    def create_job(self, *, url: str, mode: str = "video", format: str = "mp3", quality: str = "Best", output_dir: str | None = None) -> dict[str, Any]:
+        request = self._normalize_job_request(url=url, mode=mode, format=format, quality=quality)
+        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
         with self._lock:
-            if self._active_id and self._jobs.get(self._active_id, {}).get("status") in _ACTIVE_STATUSES:
-                raise AppError(
-                    "JOB_ACTIVE",
-                    "A download is already running",
-                    "Ninaman Downloader handles one download at a time so files and progress stay predictable.",
-                    "Wait for the current download to finish, or cancel it first, then start this one.",
-                    status=409,
-                )
-
-            seeded = seed_from_inspect(inspect_info, norm, mode_value, fmt_value, quality_value or "Best", str(out_path))
-            job_id = uuid.uuid4().hex[:12]
-            created = now_iso()
-            stages = seeded["stages"]
-            job: dict[str, Any] = {
-                "id": job_id,
-                "url": norm,
-                "source": seeded["source"],
-                "source_label": seeded["source_label"],
-                "kind": seeded["kind"],
-                "title": seeded["title"],
-                "creator": seeded["creator"],
-                "thumbnail_url": seeded["thumbnail_url"],
-                "mode": mode_value,
-                "format": fmt_value,
-                "quality": quality_value,
-                "output_dir": str(out_path),
-                "status": "queued",
-                "stage": stages[0]["key"] if stages else "fetching",
-                "stages": copy.deepcopy(stages),
-                "progress": 0.0,
-                "indeterminate": False,
-                "message": "Starting download",
-                "detail": "Getting things ready…",
-                "bytes_downloaded": None,
-                "bytes_total": None,
-                "speed": None,
-                "eta": None,
-                "current_item": 0,
-                "total_items": int(seeded.get("total_items") or 1),
-                "items": copy.deepcopy(seeded.get("items") or []),
-                "files": [],
-                "error": None,
-                "cancel_requested": False,
-                "created_at": created,
-                "started_at": None,
-                "finished_at": None,
-            }
-
-            self._jobs[job_id] = job
-            self._logs[job_id] = []
-            self._log_seq[job_id] = 0
-            cancel_event = threading.Event()
-            self._cancel_events[job_id] = cancel_event
-            self._active_id = job_id
-            self._prune_locked(keep_id=job_id)
-
-            ctx = JobContext(self, job_id, cancel_event)
-            engine_opts = {
-                "url": norm,
-                "source": job["source"],
-                "mode": mode_value,
-                "format": fmt_value,
-                "quality": quality_value,
-                "output_dir": str(out_path),
-                "kind": job["kind"],
-                "item_count": job["total_items"],
-            }
-            thread = threading.Thread(target=self._run_job, args=(job_id, ctx, engine_opts), daemon=True, name=f"cadence-job-{job_id}")
-            self._thread = thread
-            thread.start()
+            if len(self._active_ids) >= MAX_ACTIVE_JOBS:
+                raise self._capacity_error(1)
+            job, ctx, engine_opts = self._create_job_locked(request, out_path)
+            self._prune_locked(keep_id=job["id"])
+            self._start_job_thread(job["id"], ctx, engine_opts)
             return copy.deepcopy(job)
+
+    def create_batch_jobs(self, items: Any, output_dir: str | None = None) -> list[dict[str, Any]]:
+        if not isinstance(items, list) or not (1 <= len(items) <= MAX_BATCH_ITEMS):
+            raise AppError(
+                "INVALID_BATCH",
+                f"Add between 1 and {MAX_BATCH_ITEMS} links",
+                f"A batch can contain up to {MAX_BATCH_ITEMS} links.",
+                "Add at least one link and remove extras before trying again.",
+            )
+        requests: list[dict[str, Any]] = []
+        seen: dict[str, int] = {}
+        for index, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                raise AppError("INVALID_BATCH", "That batch item couldn't be read", f"Link {index} isn't a valid batch entry.", "Reload the app and try again.")
+            try:
+                request = self._normalize_job_request(
+                    url=item.get("url", ""),
+                    mode=item.get("mode") or "video",
+                    format=item.get("format") or "mp3",
+                    quality=item.get("quality") or "Best",
+                )
+            except AppError as exc:
+                raise AppError(exc.code, f"Link {index}: {exc.title}", exc.message, exc.hint, exc.detail, status=exc.status) from exc
+            canonical = spotify_link_info(request["url"])[2] if request["spotify"] else request["url"]
+            if canonical in seen:
+                raise AppError(
+                    "DUPLICATE_URL",
+                    "Duplicate link in batch",
+                    f"Link {index} is the same as link {seen[canonical]}.",
+                    "Remove or replace the duplicate link, then try again.",
+                )
+            seen[canonical] = index
+            requests.append(request)
+        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
+        with self._lock:
+            if len(requests) > MAX_ACTIVE_JOBS - len(self._active_ids):
+                raise self._capacity_error(len(requests))
+            prepared = [self._create_job_locked(request, out_path) for request in requests]
+            self._prune_locked()
+            for job, ctx, engine_opts in prepared:
+                self._start_job_thread(job["id"], ctx, engine_opts)
+            return [copy.deepcopy(job) for job, _ctx, _opts in prepared]
 
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -409,9 +470,7 @@ class JobManager:
             self._fail_job(job_id, classify_exception(exc, context="download"))
         finally:
             with self._lock:
-                if self._active_id == job_id:
-                    self._active_id = None
-                self._thread = None
+                self._active_ids.discard(job_id)
 
     def _fail_job(self, job_id: str, payload: dict[str, Any]) -> None:
         with self._lock:
@@ -449,11 +508,11 @@ class JobManager:
     def _prune_locked(self, keep_id: str | None = None) -> None:
         if len(self._jobs) <= _MAX_JOBS_IN_MEMORY:
             return
-        active = self._active_id
+        active = self._active_ids
         removable = [
             job_id
             for job_id, job in self._jobs.items()
-            if job_id not in (active, keep_id) and job.get("status") not in _ACTIVE_STATUSES
+            if job_id not in active and job_id != keep_id and job.get("status") not in _ACTIVE_STATUSES
         ]
         removable.sort(key=lambda job_id: self._jobs[job_id].get("created_at") or "")
         while len(self._jobs) > _MAX_JOBS_IN_MEMORY and removable:
