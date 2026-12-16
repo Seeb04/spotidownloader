@@ -20,6 +20,10 @@ build/
 dist/
 *.log
 
+# Downloaded runtime binaries (restored by scripts/fetch_ffmpeg.py and the installer build)
+vendor/ffmpeg/
+vendor/webview2/
+
 # Editors and IDEs
 .idea/
 .vscode/
