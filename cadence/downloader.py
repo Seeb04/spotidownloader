@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -94,7 +95,29 @@ def _windows_no_window() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
+def _local_ffmpeg_candidates() -> list[Path]:
+    """Return local FFmpeg locations, installed bundle first then source vendor."""
+
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    roots: list[Path] = []
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys.executable).resolve().parent)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(Path(meipass))
+    else:
+        roots.append(Path(__file__).resolve().parent.parent)
+    candidates: list[Path] = []
+    for root in roots:
+        candidates.append(root / "ffmpeg" / "bin" / name)
+        candidates.append(root / "vendor" / "ffmpeg" / "bin" / name)
+    return candidates
+
+
 def find_ffmpeg() -> str | None:
+    for candidate in _local_ffmpeg_candidates():
+        if candidate.is_file():
+            return str(candidate)
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
@@ -119,13 +142,13 @@ def find_ffmpeg() -> str | None:
 
 
 def find_ffprobe(ffmpeg_exe: str | None = None) -> str | None:
-    exe = shutil.which("ffprobe")
-    if exe:
-        return exe
     if ffmpeg_exe:
         sibling = Path(ffmpeg_exe).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         if sibling.is_file():
             return str(sibling)
+    exe = shutil.which("ffprobe")
+    if exe:
+        return exe
     return None
 
 
@@ -227,7 +250,7 @@ def _require_ffmpeg() -> str:
             "FFMPEG_MISSING",
             "FFmpeg is missing",
             "Ninaman Downloader needs FFmpeg to convert, merge and finish downloads, but couldn't find it.",
-            "Install FFmpeg and make sure ffmpeg and ffprobe are on your PATH, then restart Ninaman Downloader.",
+            "Run setup.bat from the project folder, or reinstall Ninaman Downloader so its bundled FFmpeg is restored.",
             status=503,
         )
     return ffmpeg_exe
