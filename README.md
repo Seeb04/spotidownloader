@@ -12,15 +12,21 @@ A desktop app for Windows, macOS and Linux that downloads audio and video from S
 
 - Python 3.11 or newer.
 - `yt-dlp`, `spotDL` and `pywebview` (installed from `requirements.txt`).
-- **FFmpeg and ffprobe** on your `PATH`, used for merging, converting and tagging.
-  - Windows: `winget install Gyan.FFmpeg`
+- **FFmpeg and ffprobe**, used for merging, converting and tagging.
+  - Windows: `setup.bat` downloads them into `vendor\ffmpeg\` automatically (see below). `winget install Gyan.FFmpeg` also works if you prefer a system install.
   - macOS: `brew install ffmpeg`
   - Linux: install `ffmpeg` from your package manager.
-- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10).
+- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10). The installer checks for it and installs it through Microsoft’s bootstrapper if it is missing.
 
 ## Run it
 
-The project `.venv` is ready to use (Python 3.11 with `yt-dlp`, `spotDL`, `pywebview` and all dependencies installed):
+### Windows clone setup
+
+Run `setup.bat` from the repository root. It creates `.venv`, installs the runtime requirements, and downloads `ffmpeg.exe`, `ffprobe.exe` and their license to `vendor\ffmpeg\`. Re-running it is safe. No administrator rights or PATH edits are needed. Then run `.venv\Scripts\python.exe app.py`.
+
+For other systems, install FFmpeg with your package manager as listed under Requirements.
+
+With the project `.venv` ready (Python 3.11 with `yt-dlp`, `spotDL`, `pywebview` and all dependencies installed):
 
 ```powershell
 .venv\Scripts\python.exe app.py
@@ -122,10 +128,20 @@ cadence/
     favicon.svg
 tests/                     Offline tests
 docs/screenshots/          Screenshots used in this README
+setup.bat                  Windows clone setup wrapper
+build_installer.bat        Windows installer build wrapper
+scripts/
+  setup.ps1                Creates .venv, installs requirements, fetches FFmpeg
+  fetch_ffmpeg.py          Downloads and verifies FFmpeg into vendor/ffmpeg
+  build_installer.ps1      Builds the app and compiles the installer
+installer/
+  NinamanDownloader.iss    Inno Setup script for the Windows installer
 NinamanDownloader.spec     PyInstaller spec (builds dist/NinamanDownloader.exe)
 pyproject.toml             Dependencies and console script
 requirements.txt           Runtime dependencies
 ```
+
+`vendor\ffmpeg\` and `vendor\webview2\` are generated locally by setup and the installer build; they are not committed.
 
 Settings and history are stored in `%APPDATA%\Cadence\config.json` on Windows and `~/.config/cadence/config.json` elsewhere. The internal package name and config folder remain `cadence`/`Cadence` so existing settings continue to work. Set `CADENCE_CONFIG_DIR` and `CADENCE_OUTPUT_DIR` to override them.
 
@@ -138,7 +154,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 100 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 114 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg discovery and local-bundle lookup, the FFmpeg fetch/extract helper, installer script contract checks, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 
@@ -150,15 +166,38 @@ Live checks performed for this release:
 - Multi-track Spotify cancellation and 182-item YouTube playlist cancellation with temporary-file cleanup.
 - Real desktop window launch from `.venv`, native window close and clean exit with the internal port released.
 - Playwright checks at desktop, tablet and mobile widths, including single-link error, destination, cancel, retry and dismiss flows, plus batch slots, duplicate rejection, five concurrent job cards, per-job cancel and retry, reload resume, and exit back to single mode.
-- PyInstaller build (verified before build artifacts were removed for Git): native launch, YouTube/Spotify downloads with the filename prefix and metadata, and clean window-close exit.
+- Windows clone setup with `setup.bat`: created/updated `.venv`, downloaded and checksum-verified FFmpeg 9.1 essentials, skipped FFmpeg on a second run, and `find_ffmpeg()` / `find_ffprobe()` returned `vendor\ffmpeg\bin\...` with FFmpeg removed from `PATH`.
+- Installer build with PyInstaller 6.22 and Inno Setup 6.7: silent install, installed app launched with FFmpeg removed from `PATH` (the health endpoint reported the installed `ffmpeg\bin` paths and `all_ready: true`), clean window close, and silent uninstall removed the install folder while leaving test settings and downloads untouched.
 
 ## Packaging
 
 The PyInstaller spec bundles the web assets, yt-dlp, spotDL, pykakasi dictionaries, ytmusicapi locales, pywebview, pythonnet, clr_loader and the WebView2 loader DLLs.
 
+### Build the Windows installer
+
+Run `build_installer.bat` from the repository root (or `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_installer.ps1`). It:
+
+1. Runs `scripts\setup.ps1` and installs PyInstaller into `.venv`, so the build uses the project’s tested virtual environment.
+2. Downloads Microsoft’s WebView2 Evergreen bootstrapper to `vendor\webview2\MicrosoftEdgeWebview2Setup.exe` if it is missing.
+3. Finds Inno Setup 6, installing `JRSoftware.InnoSetup` through `winget` if it is not already present. Inno Setup can also be installed manually from https://jrsoftware.org/isdl.php.
+4. Builds `dist\NinamanDownloader.exe` and compiles `installer\NinamanDownloader.iss`, producing **`dist\NinamanDownloader-Setup.exe`**.
+
+The build needs internet access for PyInstaller, the WebView2 bootstrapper, Inno Setup (when missing), and the FFmpeg download on a first run. Build outputs (`build/`, `dist/`) and downloaded vendor folders are ignored by Git.
+
+The installer:
+
+- Installs per-user to `%LOCALAPPDATA%\Programs\Ninaman Downloader`; no admin rights are required.
+- Installs the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `licenses\FFmpeg-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
+- Checks the WebView2 Runtime registry entries and runs the bundled bootstrapper silently only when the runtime is missing. If that fails, setup stops with a clear message and the WebView2 download link.
+- Offers to launch the app after installation.
+- Uninstalling removes installed files and shortcuts only. Settings in `%APPDATA%\Cadence` and downloaded media are left alone.
+
+FFmpeg is the Gyan.dev release essentials build (FFmpeg 9.1 at the time of writing) under GPLv3. Its license is kept at `vendor\ffmpeg\LICENSE` and installed as `licenses\FFmpeg-LICENSE.txt`. The installer is unsigned, so Windows SmartScreen may show a warning when it is run.
+
+To build only the standalone app executable:
+
 ```powershell
-python -m pip install pyinstaller
-pyinstaller NinamanDownloader.spec --noconfirm
+.venv\Scripts\python.exe -m PyInstaller NinamanDownloader.spec --noconfirm --clean
 ```
 
-The build takes a few minutes and writes `dist\NinamanDownloader.exe`. Build outputs (`build/`, `dist/`) are ignored by Git. Use the window close button to exit the packaged app; closing cancels any running download.
+Either way, use the window close button to exit the packaged app; closing cancels any running download. The app finds FFmpeg beside the executable first (`ffmpeg\bin\ffmpeg.exe` when installed) and falls back to `vendor\ffmpeg\bin` in a source clone before checking `PATH`.
