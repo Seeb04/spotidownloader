@@ -23,6 +23,8 @@ class InstallerContractTests(unittest.TestCase):
             "ffmpeg\\bin",
             "ffprobe.exe",
             "FFmpeg-LICENSE.txt",
+            "qjs.exe",
+            "QuickJS-LICENSE.txt",
             "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
             "PrepareToInstall",
             "/silent /install",

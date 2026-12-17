@@ -43,6 +43,8 @@ Source: "..\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg\bin"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg\bin"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\LICENSE"; DestDir: "{app}\licenses"; DestName: "FFmpeg-LICENSE.txt"; Flags: ignoreversion
+Source: "..\vendor\quickjs\qjs.exe"; DestDir: "{app}\js"; Flags: ignoreversion
+Source: "..\licenses\QuickJS-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 #ifdef WithWebView2
 Source: "..\vendor\webview2\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Flags: dontcopy
 #endif

@@ -22,7 +22,7 @@ A desktop app for Windows, macOS and Linux that downloads audio and video from S
 
 ### Windows clone setup
 
-Run `setup.bat` from the repository root. It creates `.venv`, installs the runtime requirements, and downloads `ffmpeg.exe`, `ffprobe.exe` and their license to `vendor\ffmpeg\`. Re-running it is safe. No administrator rights or PATH edits are needed. Then run `.venv\Scripts\python.exe app.py`.
+Run `setup.bat` from the repository root. It creates `.venv`, installs the runtime requirements, downloads `ffmpeg.exe`, `ffprobe.exe` and their license to `vendor\ffmpeg\`, and downloads the QuickJS JavaScript runtime to `vendor\quickjs\qjs.exe`. Re-running it is safe. No administrator rights or PATH edits are needed. Then run `.venv\Scripts\python.exe app.py`.
 
 For other systems, install FFmpeg with your package manager as listed under Requirements.
 
@@ -131,19 +131,22 @@ docs/screenshots/          Screenshots used in this README
 setup.bat                  Windows clone setup wrapper
 build_installer.bat        Windows installer build wrapper
 scripts/
-  setup.ps1                Creates .venv, installs requirements, fetches FFmpeg
+  setup.ps1                Creates .venv, installs requirements, fetches FFmpeg and QuickJS
   setup_helpers.ps1        Finds a suitable Python 3.11+ interpreter
   fetch_ffmpeg.py          Downloads and verifies FFmpeg into vendor/ffmpeg
+  fetch_quickjs.py         Downloads and verifies QuickJS into vendor/quickjs
   build_installer.ps1      Builds the app and compiles the installer
   build_helpers.ps1        Validates and downloads the offline WebView2 runtime installer
 installer/
   NinamanDownloader.iss    Inno Setup script for the Windows installer
+licenses/
+  QuickJS-LICENSE.txt      MIT license for the bundled QuickJS runtime
 NinamanDownloader.spec     PyInstaller spec (builds dist/NinamanDownloader.exe)
 pyproject.toml             Dependencies and console script
 requirements.txt           Runtime dependencies
 ```
 
-`vendor\ffmpeg\` and `vendor\webview2\` are generated locally by setup and the installer build; they are not committed.
+`vendor\ffmpeg\`, `vendor\quickjs\` and `vendor\webview2\` are generated locally by setup and the installer build; they are not committed.
 
 Settings and history are stored in `%APPDATA%\Cadence\config.json` on Windows and `~/.config/cadence/config.json` elsewhere. The internal package name and config folder remain `cadence`/`Cadence` so existing settings continue to work. Set `CADENCE_CONFIG_DIR` and `CADENCE_OUTPUT_DIR` to override them.
 
@@ -156,7 +159,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 120 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg discovery and local-bundle lookup, the FFmpeg fetch/extract helper, Windows setup/build helper checks, installer script contract checks, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 127 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg and QuickJS discovery, the FFmpeg/QuickJS fetch helpers, Windows setup/build helper checks, installer script contract checks, the local HTTP API, native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 
@@ -170,6 +173,7 @@ Live checks performed for this release:
 - Playwright checks at desktop, tablet and mobile widths, including single-link error, destination, cancel, retry and dismiss flows, plus batch slots, duplicate rejection, five concurrent job cards, per-job cancel and retry, reload resume, and exit back to single mode.
 - Windows clone setup with `setup.bat`: created/updated `.venv`, downloaded and checksum-verified FFmpeg 9.1 essentials, skipped FFmpeg on a second run, and `find_ffmpeg()` / `find_ffprobe()` returned `vendor\ffmpeg\bin\...` with FFmpeg removed from `PATH`.
 - Installer builds with PyInstaller 6.22 and Inno Setup 6.7: both `NinamanDownloader-Setup-WithWebView2.exe` and `NinamanDownloader-Setup-WithoutWebView2.exe` were silently installed, the installed app launched with FFmpeg removed from `PATH` (health reported the installed `ffmpeg\bin` paths and `all_ready: true`), the window closed cleanly, and silent uninstall removed the install folder while leaving test settings and downloads untouched.
+- Installed app download check with Deno and FFmpeg removed from `PATH`: after bundling QuickJS, the Spotify track that had intermittently failed (`4nFNJmjfgBF7jwv2oBC45b`, FLAC) completed 3 out of 3 runs using the bundled `js\qjs.exe`.
 
 ## Packaging
 
@@ -191,13 +195,13 @@ The build needs internet access for PyInstaller, the WebView2 standalone install
 The installers:
 
 - Install per-user to `%LOCALAPPDATA%\Programs\Ninaman Downloader`; no admin rights are required.
-- Install the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `licenses\FFmpeg-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
+- Install the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `js\qjs.exe`, `licenses\FFmpeg-LICENSE.txt`, `licenses\QuickJS-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
 - Check the WebView2 Runtime registry entries. The **WithWebView2** installer runs the bundled offline runtime installer silently only when the runtime is missing; the client install does not download WebView2 from the internet. The bundled runtime version is a snapshot taken when the installer was built. If that installer fails, setup stops with a clear message and the WebView2 download link.
 - The **WithoutWebView2** installer does not include a WebView2 installer. If the runtime is missing it stops with a clear message and the WebView2 download link.
 - Offers to launch the app after installation.
 - Uninstalling removes installed files and shortcuts only. Settings in `%APPDATA%\Cadence` and downloaded media are left alone.
 
-FFmpeg is the Gyan.dev release essentials build (FFmpeg 9.1 at the time of writing) under GPLv3. Its license is kept at `vendor\ffmpeg\LICENSE` and installed as `licenses\FFmpeg-LICENSE.txt`. The installer is unsigned, so Windows SmartScreen may show a warning when it is run.
+FFmpeg is the Gyan.dev release essentials build (FFmpeg 9.1 at the time of writing) under GPLv3. Its license is kept at `vendor\ffmpeg\LICENSE` and installed as `licenses\FFmpeg-LICENSE.txt`. QuickJS-NG is bundled so yt-dlp can solve YouTube JavaScript challenges without requiring Deno on the client; its MIT license is at `licenses\QuickJS-LICENSE.txt`. The installer is unsigned, so Windows SmartScreen may show a warning when it is run.
 
 To build only the standalone app executable:
 
@@ -205,4 +209,4 @@ To build only the standalone app executable:
 .venv\Scripts\python.exe -m PyInstaller NinamanDownloader.spec --noconfirm --clean
 ```
 
-Either way, use the window close button to exit the packaged app; closing cancels any running download. The app finds FFmpeg beside the executable first (`ffmpeg\bin\ffmpeg.exe` when installed) and falls back to `vendor\ffmpeg\bin` in a source clone before checking `PATH`.
+Either way, use the window close button to exit the packaged app; closing cancels any running download. The app finds FFmpeg beside the executable first (`ffmpeg\bin\ffmpeg.exe` when installed) and falls back to `vendor\ffmpeg\bin` in a source clone before checking `PATH`. QuickJS is found at `js\qjs.exe` when installed and `vendor\quickjs\qjs.exe` in a source clone.

@@ -23,6 +23,7 @@ dist/
 # Downloaded runtime binaries (restored by scripts/fetch_ffmpeg.py and the installer build)
 vendor/ffmpeg/
 vendor/webview2/
+vendor/quickjs/
 
 # Editors and IDEs
 .idea/

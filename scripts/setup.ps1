@@ -34,10 +34,14 @@ try {
     & $venvPython @fetchArgs
     if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not be installed. Check your internet connection and run setup.bat again.' }
 
+    & $venvPython (Join-Path $root 'scripts\fetch_quickjs.py')
+    if ($LASTEXITCODE -ne 0) { throw 'The JavaScript runtime could not be installed. Check your internet connection and run setup.bat again.' }
+
     Write-Host ''
     Write-Host 'Setup complete.'
     Write-Host 'Run the app: .venv\Scripts\python.exe app.py'
     Write-Host 'FFmpeg folder: vendor\ffmpeg\bin'
+    Write-Host 'JavaScript runtime folder: vendor\quickjs'
     exit 0
 }
 catch {

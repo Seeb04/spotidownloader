@@ -153,6 +153,34 @@ def find_ffprobe(ffmpeg_exe: str | None = None) -> str | None:
     return None
 
 
+def _local_js_runtime_candidates() -> list[Path]:
+    """Return local QuickJS locations, installed bundle first then source vendor."""
+
+    name = "qjs.exe" if os.name == "nt" else "qjs"
+    roots: list[Path] = []
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys.executable).resolve().parent)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(Path(meipass))
+    else:
+        roots.append(Path(__file__).resolve().parent.parent)
+    candidates: list[Path] = []
+    for root in roots:
+        candidates.append(root / "js" / name)
+        candidates.append(root / "vendor" / "quickjs" / name)
+    return candidates
+
+
+def find_js_runtime() -> str | None:
+    """Return a QuickJS executable for yt-dlp, if one is bundled or on PATH."""
+
+    for candidate in _local_js_runtime_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("qjs")
+
+
 def _distribution_version(dist_name: str) -> str | None:
     if dist_name in _version_cache:
         return _version_cache[dist_name]
@@ -972,6 +1000,9 @@ def _build_ytdlp_options(job: _YtDlpJob, yt_dlp: Any, ffmpeg_exe: str) -> dict[s
         "progress_hooks": [job.progress_hook],
         "postprocessor_hooks": [job.pp_hook],
     }
+    js_runtime = find_js_runtime()
+    if js_runtime:
+        options["js_runtimes"] = {"quickjs": {"path": js_runtime}}
 
     if job.mode == "audio":
         fmt = job.fmt
@@ -1180,6 +1211,9 @@ def _create_spotdl_downloader(output_dir: Path, fmt: str, ffmpeg_exe: str) -> An
         "skip_album_art": True,
         "ffmpeg": ffmpeg_exe,
     }
+    js_runtime = find_js_runtime()
+    if js_runtime:
+        settings["yt_dlp_args"] = f'--js-runtimes "quickjs:{js_runtime}"'
     try:
         from spotdl.download.downloader import Downloader  # type: ignore
 
