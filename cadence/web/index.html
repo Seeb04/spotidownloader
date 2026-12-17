@@ -20,6 +20,7 @@
     <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l10-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.2"/><path d="m16 10.5 4.2-2.5a.6.6 0 0 1 .8.5v7a.6.6 0 0 1-.8.5L16 13.5"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.2h8A1.5 1.5 0 0 1 20.5 9.7v8.3a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18Z"/></symbol>
+<symbol id="i-folder-change" viewBox="0 0 24 24"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.2h8A1.5 1.5 0 0 1 20.5 9.7v8.3a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18Z"/><path d="M9 14h6"/><path d="m12.8 11.8 2.2 2.2-2.2 2.2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 3.6 19a1 1 0 0 0 .9 1.5h15a1 1 0 0 0 .9-1.5Z"/><path d="M12 10v4.2"/><path d="M12 17.2h.01"/></symbol>
@@ -46,6 +47,9 @@
       <div class="output-folder-actions">
         <button type="button" class="text-btn output-ask-btn" id="ask-destination-btn" hidden>Ask each time</button>
         <button type="button" class="text-btn output-reset-btn" id="reset-settings-btn" title="Reset the default folder and folder prompt">Reset settings</button>
+        <button type="button" class="btn btn-secondary" id="header-change-folder" title="Change the default output folder" aria-label="Change folder">
+          <svg class="icon" aria-hidden="true"><use href="#i-folder-change"></use></svg><span class="btn-label">Change folder</span>
+        </button>
         <button type="button" class="btn btn-secondary" id="header-open-folder">
           <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>Open folder</span>
         </button>

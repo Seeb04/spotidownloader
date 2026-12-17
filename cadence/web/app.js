@@ -58,6 +58,7 @@
     destinationPrompt: null,
     destinationSaving: false,
     settingsResetting: false,
+    headerChanging: false,
     job: null,
     logs: [],
     logSeq: 0,
@@ -97,7 +98,7 @@
     "mode-note", "format-group", "format-select", "quality-group", "quality-select",
     "destination-input", "destination-error", "browse-btn", "download-btn", "download-btn-label",
     "download-error", "download-error-title", "download-error-message", "download-error-hint",
-    "header-open-folder", "session-panel", "state-pill", "state-pill-text", "session-empty", "session-body",
+    "header-change-folder", "header-open-folder", "session-panel", "state-pill", "state-pill-text", "session-empty", "session-body",
     "job-source", "job-title", "job-detail", "job-stages", "progress-block", "job-percent",
     "job-message", "job-progress-detail", "progress-track", "progress-fill", "transfer-stats", "stat-bytes",
     "stat-speed", "stat-eta", "job-tracks", "tracks-count", "job-track-list", "job-error", "job-error-title",
@@ -818,10 +819,17 @@
       }
       applyBatchDestination(saved);
     } else {
-      if (state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previousDefault)) {
-        state.batch.outputDir = saved;
+      const followBatch = state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previousDefault);
+      const inputValue = el.destinationInput.value.trim();
+      const keepOneTime = scope === "header" && state.destinationDirty && inputValue;
+      if (keepOneTime) {
+        state.destinationDirty = inputValue !== saved;
+        hideDestError();
+        updatePreviewDestText();
+      } else {
+        applySingleDestination(saved, "default");
       }
-      applySingleDestination(saved, "default");
+      if (followBatch) state.batch.outputDir = saved;
       updateBatchDestinationDisplay();
     }
     updateOutputFolderPath();
@@ -873,7 +881,7 @@
       return saved;
     } catch (err) {
       const payload = payloadFromError(err);
-      if (scope === "batch") {
+      if (scope === "batch" || (scope === "header" && state.batch.active)) {
         showBatchError(payload);
         showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
       } else {
@@ -1782,6 +1790,38 @@
     revealFolder({ folder });
   }
 
+  async function handleHeaderChangeFolder() {
+    if (state.headerChanging || el.headerChangeFolder.disabled) return;
+    hideDownloadError();
+    if (state.batch.active) hideBatchError();
+    else hideDestError();
+    state.headerChanging = true;
+    el.headerChangeFolder.disabled = true;
+    el.headerChangeFolder.classList.add("is-busy");
+    const label = el.headerChangeFolder.querySelector(".btn-label");
+    if (label) label.textContent = "Choosing…";
+    try {
+      const res = await api("/api/pick-folder", {
+        method: "POST",
+        body: { initial: state.batch.active ? (state.batch.outputDir || state.settings.output_dir) : state.settings.output_dir }
+      });
+      if (res.path) {
+        if (state.destinationPrompt) closeDestinationPrompt();
+        await commitDefaultDestination(res.path, "header", true);
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (state.batch.active) showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
+    } finally {
+      state.headerChanging = false;
+      el.headerChangeFolder.disabled = !!(state.batch.active && batchIsLocked());
+      el.headerChangeFolder.classList.remove("is-busy");
+      if (label) label.textContent = "Change folder";
+    }
+  }
+
   async function handleCancel() {
     const job = state.job;
     if (!job || !isActiveStatus(job.status) || job.cancel_requested) return;
@@ -2107,6 +2147,7 @@
     el.batchExitBtn.title = locked ? "Wait for downloads to finish or cancel them before leaving batch mode." : "";
     el.batchBrowseBtn.disabled = locked || state.batch.browseBusy;
     el.resetSettingsBtn.disabled = locked || state.settingsResetting;
+    el.headerChangeFolder.disabled = locked || state.headerChanging;
 
     el.batchDownloadBtn.disabled = locked || anyInspecting || nonEmpty === 0;
     el.batchDownloadBtn.classList.toggle("is-busy", submitting);
@@ -3827,6 +3868,7 @@
     el.askDestinationBtn.addEventListener("click", handleAskDestination);
     el.resetSettingsBtn.addEventListener("click", handleResetSettings);
 
+    el.headerChangeFolder.addEventListener("click", handleHeaderChangeFolder);
     el.headerOpenFolder.addEventListener("click", revealHeaderFolder);
     el.openFolderBtn.addEventListener("click", revealCurrentJobFolder);
     el.cancelBtn.addEventListener("click", handleCancel);

@@ -18,39 +18,187 @@ def _powershell_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+_WINDOWS_FOLDER_PICKER_CSHARP = r"""
+using System;
+using System.Runtime.InteropServices;
+
+public static class NinamanFolderPicker
+{
+    private const uint FOS_NOCHANGEDIR = 0x00000008;
+    private const uint FOS_PICKFOLDERS = 0x00000020;
+    private const uint FOS_FORCEFILESYSTEM = 0x00000040;
+    private const uint FOS_PATHMUSTEXIST = 0x00000800;
+    private const uint SIGDN_FILESYSPATH = 0x80058000;
+    private const int ERROR_CANCELLED = unchecked((int)0x800704C7);
+
+    [ComImport]
+    [Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+    private class FileOpenDialog
+    {
+    }
+
+    [ComImport]
+    [Guid("D57C7288-D4AD-4768-BE02-9D969532D960")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileOpenDialog
+    {
+        [PreserveSig]
+        int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+        void AddPlace(IShellItem psi, int fdap);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+        void GetResults(out IntPtr ppenum);
+        void GetSelectedItems(out IntPtr ppsai);
+    }
+
+    [ComImport]
+    [Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv);
+
+    public static string Pick(IntPtr owner, string title, string initialPath)
+    {
+        IFileOpenDialog dialog = (IFileOpenDialog)new FileOpenDialog();
+        IShellItem result = null;
+        try
+        {
+            uint options;
+            dialog.GetOptions(out options);
+            options |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            dialog.SetOptions(options);
+            dialog.SetTitle(title);
+            dialog.SetOkButtonLabel("Select folder");
+
+            if (!string.IsNullOrWhiteSpace(initialPath) && System.IO.Directory.Exists(initialPath))
+            {
+                IShellItem folder = null;
+                try
+                {
+                    Guid shellItemIid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+                    SHCreateItemFromParsingName(initialPath, IntPtr.Zero, shellItemIid, out folder);
+                    if (folder != null)
+                    {
+                        dialog.SetFolder(folder);
+                    }
+                }
+                catch
+                {
+                    // An unavailable starting folder should not stop the picker from opening.
+                }
+                finally
+                {
+                    if (folder != null)
+                    {
+                        Marshal.ReleaseComObject(folder);
+                    }
+                }
+            }
+
+            int hr = dialog.Show(owner);
+            if (hr == ERROR_CANCELLED)
+            {
+                return null;
+            }
+            if (hr != 0)
+            {
+                Marshal.ThrowExceptionForHR(hr);
+            }
+            dialog.GetResult(out result);
+            IntPtr buffer;
+            result.GetDisplayName(SIGDN_FILESYSPATH, out buffer);
+            try
+            {
+                return Marshal.PtrToStringUni(buffer);
+            }
+            finally
+            {
+                Marshal.FreeCoTaskMem(buffer);
+            }
+        }
+        finally
+        {
+            if (result != null)
+            {
+                Marshal.ReleaseComObject(result);
+            }
+            Marshal.ReleaseComObject(dialog);
+        }
+    }
+}
+"""
+
+
+def _windows_folder_picker_script(initial_path: str) -> str:
+    initial = _powershell_quote(initial_path or "")
+    return (
+        "Add-Type -AssemblyName System.Windows.Forms\n"
+        "Add-Type -AssemblyName System.Drawing\n"
+        "Add-Type -TypeDefinition @'\n"
+        + _WINDOWS_FOLDER_PICKER_CSHARP
+        + "\n'@\n"
+        "$owner = New-Object System.Windows.Forms.Form\n"
+        "$owner.Text = 'Ninaman Downloader'\n"
+        "$owner.TopMost = $true\n"
+        "$owner.StartPosition = 'CenterScreen'\n"
+        "$owner.ShowInTaskbar = $false\n"
+        "$owner.FormBorderStyle = 'None'\n"
+        "$owner.Size = New-Object System.Drawing.Size(1, 1)\n"
+        "$owner.Opacity = 0\n"
+        "$owner.Show()\n"
+        "$owner.Activate()\n"
+        "try {\n"
+        "    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        "    $result = [NinamanFolderPicker]::Pick($owner.Handle, 'Choose where Ninaman Downloader saves downloads', "
+        + initial
+        + ")\n"
+        "    if (-not [string]::IsNullOrEmpty($result)) { Write-Output $result }\n"
+        "} finally {\n"
+        "    $owner.Close()\n"
+        "}\n"
+    )
+
+
 def _pick_folder_windows(initial: str | None) -> str | None:
     import shutil
 
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         return _pick_folder_tk(initial)
-    initial_path = initial or ""
-    script = f"""
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'Choose where Ninaman Downloader saves downloads'
-$dialog.ShowNewFolderButton = $true
-if (Test-Path -LiteralPath {_powershell_quote(initial_path)}) {{
-    $dialog.SelectedPath = (Resolve-Path -LiteralPath {_powershell_quote(initial_path)}).Path
-}}
-$owner = New-Object System.Windows.Forms.Form
-$owner.Text = 'Ninaman Downloader'
-$owner.TopMost = $true
-$owner.StartPosition = 'CenterScreen'
-$owner.ShowInTaskbar = $false
-$owner.FormBorderStyle = 'None'
-$owner.Size = New-Object System.Drawing.Size(1, 1)
-$owner.Opacity = 0
-$owner.Show()
-$owner.Activate()
-$result = $dialog.ShowDialog($owner)
-$owner.Close()
-if ($result -eq [System.Windows.Forms.DialogResult]::OK) {{
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dialog.SelectedPath
-}}
-"""
+    script = _windows_folder_picker_script(initial or "")
     try:
         completed = subprocess.run(
             [powershell, "-NoProfile", "-STA", "-Command", script],

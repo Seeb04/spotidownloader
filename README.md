@@ -54,7 +54,7 @@ python app.py --verbose        # print internal request logs
 1. Paste a link or click **Paste** to read the clipboard. Press **Inspect** (or Enter). The **Supported sites** dropdown in the Link panel lists popular supported services; yt-dlp covers thousands more.
 2. For non-Spotify links choose **Audio** or **Video**. Spotify links are audio only.
 3. Choose an audio format (`MP3`, `M4A`, `FLAC`, `WAV`, `Opus`, `OGG`) or a video quality (`Best available` down to `360p`).
-4. Check the destination folder, or click **Browse…** to pick one. When the chosen folder differs from the default, a prompt asks whether to use it for **This download only** or **Make default**. Tick **Remember my choice** to reuse that decision without being asked again; **Ask each time** in the Output folder row resets the prompt, and **Reset settings** restores the default folder and prompt. The **Output folder** row under the header always shows the saved default, with an **Open folder** button beside it; one-time folders are tagged **This download only** under **Save to**.
+4. Check the destination folder, or click **Browse…** to pick one in the native Explorer-style folder window. When the chosen folder differs from the default, a prompt asks whether to use it for **This download only** or **Make default**. Tick **Remember my choice** to reuse that decision without being asked again; **Ask each time** in the Output folder row resets the prompt, and **Reset settings** restores the default folder and prompt. The **Output folder** row under the header always shows the saved default, with **Change folder** to pick a new default directly and **Open folder** to open it in Explorer; one-time folders are tagged **This download only** under **Save to**.
 5. Click **Download**. The Download panel shows the stage, percentage, speed, time left and, for playlists, the state of each track.
 6. When it finishes, click **Open folder** to reveal the saved file. Failed or cancelled jobs can be retried or dismissed. Open **Log** on any job card to use **Copy log** or **Save to file**; saved logs are written to the `logs` folder beside the app config (`%APPDATA%\Cadence\logs` on Windows, `~/.config/cadence/logs` elsewhere).
 
@@ -117,7 +117,7 @@ cadence/
   downloader.py            yt-dlp and spotDL engines, inspection, filename prefix, cleanup
   metadata.py              iTunes metadata enrichment and mutagen cover/tag embedding
   spotify.py               Spotify embed reader and spotDL Song builder
-  system.py                Folder picker and reveal in Explorer/Finder
+  system.py                Native Explorer-style folder picker and reveal in Explorer/Finder
   config.py                Destination folder, prompt choice and recent history
   errors.py                AppError and friendly error classification
   utils.py                 URL normalisation, source detection, formatting
@@ -159,7 +159,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 130 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg and QuickJS discovery, the FFmpeg/QuickJS fetch helpers, Windows setup/build helper checks, installer script contract checks, the local HTTP API (including log export and folder-prompt settings), native window lifecycle with a fake webview module, CLI behavior, and UI/palette/copy contract checks.
+The 134 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle and cancellation, five-job concurrency limits, batch validation and cancellation behavior, yt-dlp hooks, official-source matching, filename prefixing, metadata enrichment and cover-art embedding, FFmpeg and QuickJS discovery, the FFmpeg/QuickJS fetch helpers, Windows setup/build helper checks, installer script contract checks, the local HTTP API (including log export and folder-prompt settings), native window lifecycle with a fake webview module, Windows folder-picker script checks, CLI behavior, and UI/palette/copy contract checks.
 
 Live checks performed for this release:
 
@@ -176,6 +176,8 @@ Live checks performed for this release:
 - Installed app download check with Deno and FFmpeg removed from `PATH`: after bundling QuickJS, the Spotify track that had intermittently failed (`4nFNJmjfgBF7jwv2oBC45b`, FLAC) completed 3 out of 3 runs using the bundled `js\qjs.exe`.
 - Installer check: both variants install an **Uninstall Ninaman Downloader** shortcut in the app folder and Start Menu group; uninstalling through it removes the app, shortcuts and install folder while keeping test settings. Single-job log copy and log file export were verified via Playwright and the installed app API.
 - Playwright destination checks: single and batch prompts, **This download only** / **This batch only** leaving the default unchanged, **Make default**, remembered once/default choices surviving reload, **Ask each time**, **Reset settings**, Cancel/Escape, typed path + Enter, starting a download with the prompt open, and desktop/tablet/mobile layouts with no horizontal overflow or JS errors.
+- Windows folder picker check: the native Explorer-style dialog opened at the current folder with the custom title and **Select folder** button; cancelling left settings unchanged, and the picker script behavior is covered by unit tests.
+- Playwright header checks: **Change folder** updates the saved default directly without prompting, preserves one-time **Save to** selections and remembered choices, follows into batch mode, handles picker cancel, and keeps the Output folder row inside the viewport at desktop, tablet and mobile widths.
 
 ## Packaging
 
