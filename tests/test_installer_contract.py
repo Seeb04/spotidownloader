@@ -15,7 +15,10 @@ class InstallerContractTests(unittest.TestCase):
         for token in [
             "PrivilegesRequired=lowest",
             "DefaultDirName={localappdata}\\Programs\\Ninaman Downloader",
-            "OutputBaseFilename=NinamanDownloader-Setup",
+            "OutputBaseFilename={#SetupName}",
+            "NinamanDownloader-Setup-WithWebView2",
+            "NinamanDownloader-Setup-WithoutWebView2",
+            "#ifdef WithWebView2",
             "NinamanDownloader.exe",
             "ffmpeg\\bin",
             "ffprobe.exe",
@@ -33,8 +36,10 @@ class InstallerContractTests(unittest.TestCase):
             "JRSoftware.InnoSetup",
             "PyInstaller",
             "/DAppVersion=",
+            "/DWithWebView2",
             "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
-            "NinamanDownloader-Setup.exe",
+            "NinamanDownloader-Setup-WithWebView2.exe",
+            "NinamanDownloader-Setup-WithoutWebView2.exe",
         ]:
             with self.subTest(token=token):
                 self.assertIn(token, self.build)

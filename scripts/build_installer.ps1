@@ -71,16 +71,25 @@ try {
     $appExe = Join-Path $root 'dist\NinamanDownloader.exe'
     if (-not (Test-Path -LiteralPath $appExe)) { throw 'PyInstaller did not produce dist\NinamanDownloader.exe.' }
 
-    Write-Host 'Compiling installer with Inno Setup ...'
     $iss = Join-Path $root 'installer\NinamanDownloader.iss'
-    & $iscc "/DAppVersion=$version" $iss
-    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 
-    $setupPath = Join-Path $root 'dist\NinamanDownloader-Setup.exe'
-    if (-not (Test-Path -LiteralPath $setupPath)) { throw 'Inno Setup did not produce dist\NinamanDownloader-Setup.exe.' }
-    $sizeMb = [math]::Round((Get-Item -LiteralPath $setupPath).Length / 1MB, 1)
+    Write-Host 'Compiling installer with bundled WebView2 runtime ...'
+    & $iscc "/DAppVersion=$version" '/DWithWebView2' $iss
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed (WithWebView2).' }
+    $withSetup = Join-Path $root 'dist\NinamanDownloader-Setup-WithWebView2.exe'
+    if (-not (Test-Path -LiteralPath $withSetup)) { throw 'Inno Setup did not produce dist\NinamanDownloader-Setup-WithWebView2.exe.' }
+
+    Write-Host 'Compiling installer without WebView2 runtime ...'
+    & $iscc "/DAppVersion=$version" $iss
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed (WithoutWebView2).' }
+    $withoutSetup = Join-Path $root 'dist\NinamanDownloader-Setup-WithoutWebView2.exe'
+    if (-not (Test-Path -LiteralPath $withoutSetup)) { throw 'Inno Setup did not produce dist\NinamanDownloader-Setup-WithoutWebView2.exe.' }
+
+    $withMb = [math]::Round((Get-Item -LiteralPath $withSetup).Length / 1MB, 1)
+    $withoutMb = [math]::Round((Get-Item -LiteralPath $withoutSetup).Length / 1MB, 1)
     Write-Host ''
-    Write-Host ("Installer ready: " + $setupPath + " (" + $sizeMb + " MB)")
+    Write-Host ("Installer ready: " + $withSetup + " (" + $withMb + " MB)")
+    Write-Host ("Installer ready: " + $withoutSetup + " (" + $withoutMb + " MB)")
     exit 0
 }
 catch {

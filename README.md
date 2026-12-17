@@ -16,7 +16,7 @@ A desktop app for Windows, macOS and Linux that downloads audio and video from S
   - Windows: `setup.bat` downloads them into `vendor\ffmpeg\` automatically (see below). `winget install Gyan.FFmpeg` also works if you prefer a system install.
   - macOS: `brew install ffmpeg`
   - Linux: install `ffmpeg` from your package manager.
-- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10). The installer checks for it and installs it from the bundled offline runtime installer if it is missing.
+- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10). The **WithWebView2** installer checks for it and installs it from the bundled offline runtime installer if it is missing; the **WithoutWebView2** installer requires it to already be present.
 
 ## Run it
 
@@ -169,7 +169,7 @@ Live checks performed for this release:
 - Real desktop window launch from `.venv`, native window close and clean exit with the internal port released.
 - Playwright checks at desktop, tablet and mobile widths, including single-link error, destination, cancel, retry and dismiss flows, plus batch slots, duplicate rejection, five concurrent job cards, per-job cancel and retry, reload resume, and exit back to single mode.
 - Windows clone setup with `setup.bat`: created/updated `.venv`, downloaded and checksum-verified FFmpeg 9.1 essentials, skipped FFmpeg on a second run, and `find_ffmpeg()` / `find_ffprobe()` returned `vendor\ffmpeg\bin\...` with FFmpeg removed from `PATH`.
-- Installer build with PyInstaller 6.22 and Inno Setup 6.7: silent install, installed app launched with FFmpeg removed from `PATH` (the health endpoint reported the installed `ffmpeg\bin` paths and `all_ready: true`), clean window close, and silent uninstall removed the install folder while leaving test settings and downloads untouched.
+- Installer builds with PyInstaller 6.22 and Inno Setup 6.7: both `NinamanDownloader-Setup-WithWebView2.exe` and `NinamanDownloader-Setup-WithoutWebView2.exe` were silently installed, the installed app launched with FFmpeg removed from `PATH` (health reported the installed `ffmpeg\bin` paths and `all_ready: true`), the window closed cleanly, and silent uninstall removed the install folder while leaving test settings and downloads untouched.
 
 ## Packaging
 
@@ -182,15 +182,18 @@ Run `build_installer.bat` from the repository root (or `powershell -NoProfile -E
 1. Runs `scripts\setup.ps1` and installs PyInstaller into `.venv`, so the build uses the project’s tested virtual environment.
 2. Downloads Microsoft’s WebView2 Evergreen Standalone Installer (x64, full offline installer) to `vendor\webview2\MicrosoftEdgeWebView2RuntimeInstallerX64.exe` if it is missing.
 3. Finds Inno Setup 6, installing `JRSoftware.InnoSetup` through `winget` if it is not already present. Inno Setup can also be installed manually from https://jrsoftware.org/isdl.php.
-4. Builds `dist\NinamanDownloader.exe` and compiles `installer\NinamanDownloader.iss`, producing **`dist\NinamanDownloader-Setup.exe`**.
+4. Builds `dist\NinamanDownloader.exe` and compiles `installer\NinamanDownloader.iss` twice, producing two installers:
+   - **`dist\NinamanDownloader-Setup-WithWebView2.exe`** — includes the offline WebView2 Runtime installer.
+   - **`dist\NinamanDownloader-Setup-WithoutWebView2.exe`** — smaller; does not bundle any WebView2 installer.
 
 The build needs internet access for PyInstaller, the WebView2 standalone installer, Inno Setup (when missing), and the FFmpeg download on a first run. Build outputs (`build/`, `dist/`) and downloaded vendor folders are ignored by Git.
 
-The installer:
+The installers:
 
-- Installs per-user to `%LOCALAPPDATA%\Programs\Ninaman Downloader`; no admin rights are required.
-- Installs the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `licenses\FFmpeg-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
-- Checks the WebView2 Runtime registry entries and runs the bundled offline runtime installer silently only when the runtime is missing. The client install does not download WebView2 from the internet. If the bundled installer fails, setup stops with a clear message and the WebView2 download link. The bundled runtime version is a snapshot taken when the installer was built.
+- Install per-user to `%LOCALAPPDATA%\Programs\Ninaman Downloader`; no admin rights are required.
+- Install the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `licenses\FFmpeg-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
+- Check the WebView2 Runtime registry entries. The **WithWebView2** installer runs the bundled offline runtime installer silently only when the runtime is missing; the client install does not download WebView2 from the internet. The bundled runtime version is a snapshot taken when the installer was built. If that installer fails, setup stops with a clear message and the WebView2 download link.
+- The **WithoutWebView2** installer does not include a WebView2 installer. If the runtime is missing it stops with a clear message and the WebView2 download link.
 - Offers to launch the app after installation.
 - Uninstalling removes installed files and shortcuts only. Settings in `%APPDATA%\Cadence` and downloaded media are left alone.
 

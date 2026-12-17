@@ -5,6 +5,12 @@
   #define AppVersion "3.0.0"
 #endif
 
+#ifdef WithWebView2
+  #define SetupName "NinamanDownloader-Setup-WithWebView2"
+#else
+  #define SetupName "NinamanDownloader-Setup-WithoutWebView2"
+#endif
+
 #define AppName "Ninaman Downloader"
 #define AppExeName "NinamanDownloader.exe"
 
@@ -19,7 +25,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=NinamanDownloader-Setup
+OutputBaseFilename={#SetupName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -37,7 +43,9 @@ Source: "..\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\bin\ffmpeg.exe"; DestDir: "{app}\ffmpeg\bin"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\bin\ffprobe.exe"; DestDir: "{app}\ffmpeg\bin"; Flags: ignoreversion
 Source: "..\vendor\ffmpeg\LICENSE"; DestDir: "{app}\licenses"; DestName: "FFmpeg-LICENSE.txt"; Flags: ignoreversion
+#ifdef WithWebView2
 Source: "..\vendor\webview2\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Flags: dontcopy
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -69,8 +77,12 @@ begin
   Result := '';
   if not HasWebView2() then
   begin
+#ifdef WithWebView2
     ExtractTemporaryFile('MicrosoftEdgeWebView2RuntimeInstallerX64.exe');
     if (not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
       Result := 'Microsoft Edge WebView2 Runtime could not be installed. Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and run this setup again.';
+#else
+    Result := 'Microsoft Edge WebView2 Runtime is required. Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and run this setup again.';
+#endif
   end;
 end;
