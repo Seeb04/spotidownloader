@@ -20,7 +20,7 @@ class InstallerContractTests(unittest.TestCase):
             "ffmpeg\\bin",
             "ffprobe.exe",
             "FFmpeg-LICENSE.txt",
-            "MicrosoftEdgeWebview2Setup.exe",
+            "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
             "PrepareToInstall",
             "/silent /install",
             "developer.microsoft.com/microsoft-edge/webview2",
@@ -33,7 +33,7 @@ class InstallerContractTests(unittest.TestCase):
             "JRSoftware.InnoSetup",
             "PyInstaller",
             "/DAppVersion=",
-            "MicrosoftEdgeWebview2Setup.exe",
+            "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
             "NinamanDownloader-Setup.exe",
         ]:
             with self.subTest(token=token):

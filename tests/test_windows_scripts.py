@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-class _BootstrapperHandler(http.server.BaseHTTPRequestHandler):
+class _RuntimeInstallerHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"this is not a signed Microsoft bootstrapper"
+        body = b"this is not a signed Microsoft runtime installer"
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
@@ -62,31 +62,31 @@ class WindowsScriptTests(unittest.TestCase):
         self.assertTrue(Path(python_path).is_file(), msg=f"unexpected python path: {python_path!r}")
         self.assertIn("python", Path(python_path).name.lower())
 
-    def test_webview2_bootstrapper_rejects_nonempty_partial_file(self):
+    def test_webview2_runtime_installer_rejects_nonempty_partial_file(self):
         partial = self.tmp / "partial.exe"
         partial.write_bytes(b"MZ" + b"\x00" * 150000)
         helper = ROOT / "scripts" / "build_helpers.ps1"
         runner = (
             "$ErrorActionPreference = 'Stop'\n"
             f". '{helper}'\n"
-            f"if (Test-WebView2Bootstrapper -Path '{partial}') {{ exit 0 }} else {{ exit 2 }}\n"
+            f"if (Test-WebView2RuntimeInstaller -Path '{partial}') {{ exit 0 }} else {{ exit 2 }}\n"
         )
         result = self._powershell(runner)
         self.assertEqual(result.returncode, 2, msg=f"stdout={result.stdout!r}\nstderr={result.stderr!r}")
 
-    def test_webview2_download_failure_does_not_leave_partial_final_file(self):
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BootstrapperHandler)
+    def test_webview2_runtime_download_failure_does_not_leave_partial_final_file(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RuntimeInstallerHandler)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         try:
             port = server.server_address[1]
-            final = self.tmp / "MicrosoftEdgeWebview2Setup.exe"
+            final = self.tmp / "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
             helper = ROOT / "scripts" / "build_helpers.ps1"
             runner = (
                 "$ErrorActionPreference = 'Stop'\n"
                 f". '{helper}'\n"
                 "try {\n"
-                f"  Get-WebView2Bootstrapper -Path '{final}' -Url 'http://127.0.0.1:{port}/bootstrapper.exe'\n"
+                f"  Get-WebView2RuntimeInstaller -Path '{final}' -Url 'http://127.0.0.1:{port}/runtime.exe'\n"
                 "  exit 0\n"
                 "} catch {\n"
                 "  Write-Output $_.Exception.Message\n"
@@ -98,6 +98,6 @@ class WindowsScriptTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
-        self.assertNotEqual(result.returncode, 0, msg=f"invalid bootstrapper was accepted: stdout={result.stdout!r}")
+        self.assertNotEqual(result.returncode, 0, msg=f"invalid runtime installer was accepted: stdout={result.stdout!r}")
         self.assertEqual(result.returncode, 3, msg=f"stdout={result.stdout!r}\nstderr={result.stderr!r}")
-        self.assertEqual(list(self.tmp.glob("MicrosoftEdgeWebview2Setup.exe*")), [])
+        self.assertEqual(list(self.tmp.glob("MicrosoftEdgeWebView2RuntimeInstallerX64.exe*")), [])

@@ -42,11 +42,11 @@ try {
     if (-not $version) { throw 'The app version was empty.' }
 
     $wvDir = Join-Path $root 'vendor\webview2'
-    $wvPath = Join-Path $wvDir 'MicrosoftEdgeWebview2Setup.exe'
-    Write-Host 'Checking Microsoft Edge WebView2 bootstrapper ...'
-    Get-WebView2Bootstrapper -Path $wvPath
-    if (-not (Test-WebView2Bootstrapper -Path $wvPath)) {
-        throw 'The WebView2 bootstrapper is missing or invalid.'
+    $wvPath = Join-Path $wvDir 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+    Write-Host 'Checking Microsoft Edge WebView2 runtime installer ...'
+    Get-WebView2RuntimeInstaller -Path $wvPath
+    if (-not (Test-WebView2RuntimeInstaller -Path $wvPath)) {
+        throw 'The WebView2 runtime installer is missing or invalid.'
     }
 
     $iscc = Find-Iscc

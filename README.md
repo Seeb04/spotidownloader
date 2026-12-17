@@ -16,7 +16,7 @@ A desktop app for Windows, macOS and Linux that downloads audio and video from S
   - Windows: `setup.bat` downloads them into `vendor\ffmpeg\` automatically (see below). `winget install Gyan.FFmpeg` also works if you prefer a system install.
   - macOS: `brew install ffmpeg`
   - Linux: install `ffmpeg` from your package manager.
-- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10). The installer checks for it and installs it through Microsoft’s bootstrapper if it is missing.
+- On Windows, the Microsoft Edge WebView2 Runtime (already present on Windows 11 and current Windows 10). The installer checks for it and installs it from the bundled offline runtime installer if it is missing.
 
 ## Run it
 
@@ -135,7 +135,7 @@ scripts/
   setup_helpers.ps1        Finds a suitable Python 3.11+ interpreter
   fetch_ffmpeg.py          Downloads and verifies FFmpeg into vendor/ffmpeg
   build_installer.ps1      Builds the app and compiles the installer
-  build_helpers.ps1        Validates and downloads the WebView2 bootstrapper
+  build_helpers.ps1        Validates and downloads the offline WebView2 runtime installer
 installer/
   NinamanDownloader.iss    Inno Setup script for the Windows installer
 NinamanDownloader.spec     PyInstaller spec (builds dist/NinamanDownloader.exe)
@@ -180,17 +180,17 @@ The PyInstaller spec bundles the web assets, yt-dlp, spotDL, pykakasi dictionari
 Run `build_installer.bat` from the repository root (or `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_installer.ps1`). It:
 
 1. Runs `scripts\setup.ps1` and installs PyInstaller into `.venv`, so the build uses the project’s tested virtual environment.
-2. Downloads Microsoft’s WebView2 Evergreen bootstrapper to `vendor\webview2\MicrosoftEdgeWebview2Setup.exe` if it is missing.
+2. Downloads Microsoft’s WebView2 Evergreen Standalone Installer (x64, full offline installer) to `vendor\webview2\MicrosoftEdgeWebView2RuntimeInstallerX64.exe` if it is missing.
 3. Finds Inno Setup 6, installing `JRSoftware.InnoSetup` through `winget` if it is not already present. Inno Setup can also be installed manually from https://jrsoftware.org/isdl.php.
 4. Builds `dist\NinamanDownloader.exe` and compiles `installer\NinamanDownloader.iss`, producing **`dist\NinamanDownloader-Setup.exe`**.
 
-The build needs internet access for PyInstaller, the WebView2 bootstrapper, Inno Setup (when missing), and the FFmpeg download on a first run. Build outputs (`build/`, `dist/`) and downloaded vendor folders are ignored by Git.
+The build needs internet access for PyInstaller, the WebView2 standalone installer, Inno Setup (when missing), and the FFmpeg download on a first run. Build outputs (`build/`, `dist/`) and downloaded vendor folders are ignored by Git.
 
 The installer:
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\Ninaman Downloader`; no admin rights are required.
 - Installs the app, `ffmpeg\bin\ffmpeg.exe`, `ffmpeg\bin\ffprobe.exe`, `licenses\FFmpeg-LICENSE.txt`, a Start Menu shortcut, an optional Desktop shortcut, and an uninstaller.
-- Checks the WebView2 Runtime registry entries and runs the bundled bootstrapper silently only when the runtime is missing. If that fails, setup stops with a clear message and the WebView2 download link.
+- Checks the WebView2 Runtime registry entries and runs the bundled offline runtime installer silently only when the runtime is missing. The client install does not download WebView2 from the internet. If the bundled installer fails, setup stops with a clear message and the WebView2 download link. The bundled runtime version is a snapshot taken when the installer was built.
 - Offers to launch the app after installation.
 - Uninstalling removes installed files and shortcuts only. Settings in `%APPDATA%\Cadence` and downloaded media are left alone.
 
