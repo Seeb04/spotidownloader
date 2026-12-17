@@ -43,10 +43,24 @@
     <div class="output-folder-bar">
       <span class="output-folder-label">Output folder</span>
       <span class="output-folder-path" id="output-folder-path"></span>
-      <button type="button" class="btn btn-secondary" id="header-open-folder">
-        <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>Open folder</span>
-      </button>
+      <div class="output-folder-actions">
+        <button type="button" class="text-btn output-ask-btn" id="ask-destination-btn" hidden>Ask each time</button>
+        <button type="button" class="text-btn output-reset-btn" id="reset-settings-btn" title="Reset the default folder and folder prompt">Reset settings</button>
+        <button type="button" class="btn btn-secondary" id="header-open-folder">
+          <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>Open folder</span>
+        </button>
+      </div>
     </div>
+
+    <section class="destination-prompt" id="destination-prompt" aria-labelledby="destination-prompt-title" hidden>
+      <p class="destination-prompt-title" id="destination-prompt-title"></p>
+      <div class="destination-prompt-actions">
+        <button type="button" class="btn btn-secondary btn-small" id="destination-once-btn">This download only</button>
+        <button type="button" class="btn btn-primary btn-small" id="destination-default-btn">Make default</button>
+        <label class="remember-choice"><input type="checkbox" id="destination-remember"><span>Remember my choice</span></label>
+        <button type="button" class="text-btn" id="destination-cancel-btn">Cancel</button>
+      </div>
+    </section>
 
     <main class="layout">
       <section class="workspace" aria-label="Download setup">
@@ -216,7 +230,10 @@
             </div>
 
             <div class="destination-row">
-              <label class="option-label" for="destination-input">Save to</label>
+              <div class="destination-label-row">
+                <label class="option-label" for="destination-input">Save to</label>
+                <span class="destination-tag" id="destination-tag" hidden>This download only</span>
+              </div>
               <div class="destination-field">
                 <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
                 <input id="destination-input" type="text" spellcheck="false" autocomplete="off" aria-describedby="destination-error" placeholder="Choose a folder">
@@ -246,6 +263,7 @@
             <div class="batch-head-text">
               <h2>Batch download</h2>
               <p class="batch-count" id="batch-count">1 of 5 links</p>
+              <p class="batch-destination"><span>Save to:</span> <span class="batch-destination-path" id="batch-destination-path"></span> <span class="destination-tag" id="batch-destination-tag" hidden>This batch only</span></p>
             </div>
             <div class="batch-head-actions">
               <button type="button" class="btn btn-secondary btn-small" id="batch-browse-btn">

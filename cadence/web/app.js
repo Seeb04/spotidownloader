@@ -52,8 +52,12 @@
     mode: "video",
     format: "mp3",
     quality: "Best",
-    settings: { output_dir: "", active_job_ids: [], recent: [], version: "" },
+    settings: { output_dir: "", destination_choice: "ask", active_job_ids: [], recent: [], version: "" },
     destinationDirty: false,
+    destinationMode: "default",
+    destinationPrompt: null,
+    destinationSaving: false,
+    settingsResetting: false,
     job: null,
     logs: [],
     logSeq: 0,
@@ -76,6 +80,7 @@
       jobs: new Map(),
       submitting: false,
       browseBusy: false,
+      outputDir: "",
       slotSeq: 0
     }
   };
@@ -102,7 +107,10 @@
     "link-more", "link-plus-btn", "link-more-menu", "batch-start-btn", "batch-panel", "batch-count",
     "batch-browse-btn", "batch-exit-btn", "batch-resume-note", "batch-slots", "batch-add-btn",
     "batch-add-label", "batch-download-btn", "batch-download-btn-label", "batch-error", "batch-error-title",
-    "batch-error-message", "batch-error-hint", "batch-jobs"
+    "batch-error-message", "batch-error-hint", "batch-jobs",
+    "ask-destination-btn", "reset-settings-btn", "destination-prompt", "destination-prompt-title",
+    "destination-once-btn", "destination-default-btn", "destination-remember", "destination-cancel-btn",
+    "destination-tag", "batch-destination-path", "batch-destination-tag"
   ];
 
   function cacheElements() {
@@ -410,12 +418,30 @@
     const value = (el.destinationInput.value || "").trim() || state.settings.output_dir || "Choose a folder…";
     el.previewDestText.textContent = value;
     el.previewDestText.title = value;
+    const once = state.destinationMode === "once" && value && value !== state.settings.output_dir;
+    el.destinationTag.hidden = !once;
   }
 
   function updateOutputFolderPath() {
     const folder = state.settings.output_dir || "";
     el.outputFolderPath.textContent = folder || "Not set";
     el.outputFolderPath.title = folder;
+  }
+
+  function updateDestinationChoiceUi() {
+    const choice = state.settings.destination_choice || "ask";
+    el.askDestinationBtn.hidden = choice === "ask";
+    if (choice === "once") el.askDestinationBtn.title = "New folders are always used for this download only. Click to be asked each time.";
+    else if (choice === "default") el.askDestinationBtn.title = "New folders are always made the default. Click to be asked each time.";
+    else el.askDestinationBtn.title = "";
+  }
+
+  function updateBatchDestinationDisplay() {
+    if (!state.batch.active) return;
+    const folder = state.batch.outputDir || state.settings.output_dir || "";
+    el.batchDestinationPath.textContent = folder || "Not set";
+    el.batchDestinationPath.title = folder;
+    el.batchDestinationTag.hidden = !(folder && folder !== state.settings.output_dir);
   }
 
   // ── Thumbnail loading ────────────────────────────────────────────────────
@@ -771,9 +797,113 @@
 
   // ── Destination handling ─────────────────────────────────────────────────
 
-  async function commitDestination() {
-    const value = el.destinationInput.value.trim();
-    if (!value) {
+  function applySingleDestination(value, mode) {
+    el.destinationInput.value = value;
+    state.destinationMode = mode;
+    state.destinationDirty = value !== state.settings.output_dir;
+    hideDestError();
+    updatePreviewDestText();
+  }
+
+  function applyBatchDestination(value) {
+    state.batch.outputDir = value;
+    updateBatchDestinationDisplay();
+  }
+
+  function applyDefaultDestination(saved, scope, previousDefault) {
+    if (scope === "batch") {
+      const inputValue = el.destinationInput.value.trim();
+      if (!state.destinationDirty || !inputValue || inputValue === previousDefault) {
+        applySingleDestination(saved, "default");
+      }
+      applyBatchDestination(saved);
+    } else {
+      if (state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previousDefault)) {
+        state.batch.outputDir = saved;
+      }
+      applySingleDestination(saved, "default");
+      updateBatchDestinationDisplay();
+    }
+    updateOutputFolderPath();
+  }
+
+  function settingsFromResponse(res, fallbackValue) {
+    const settings = (res && res.settings) || {};
+    const saved = (res && res.output_dir) || settings.output_dir || fallbackValue;
+    state.settings.output_dir = saved;
+    if (res && typeof res.destination_choice === "string") state.settings.destination_choice = res.destination_choice;
+    else if (typeof settings.destination_choice === "string") state.settings.destination_choice = settings.destination_choice;
+    updateDestinationChoiceUi();
+    return saved;
+  }
+
+  function setDestinationPromptBusy(busy) {
+    const disabled = !!busy;
+    el.destinationOnceBtn.disabled = disabled;
+    el.destinationDefaultBtn.disabled = disabled;
+    el.destinationRemember.disabled = disabled;
+    el.destinationCancelBtn.disabled = disabled;
+  }
+
+  function showDestinationPrompt(scope, value) {
+    state.destinationPrompt = { scope, value };
+    const scopeText = scope === "batch" ? "this batch only" : "this download only";
+    el.destinationPromptTitle.textContent = `Use "${value}" for ${scopeText}, or make it the default folder?`;
+    el.destinationOnceBtn.textContent = scope === "batch" ? "This batch only" : "This download only";
+    el.destinationRemember.checked = false;
+    setDestinationPromptBusy(false);
+    el.destinationPrompt.hidden = false;
+  }
+
+  function closeDestinationPrompt() {
+    state.destinationPrompt = null;
+    el.destinationPrompt.hidden = true;
+    el.destinationRemember.checked = false;
+  }
+
+  async function commitDefaultDestination(value, scope, notify) {
+    if (state.savingDestination) return null;
+    const previousDefault = state.settings.output_dir;
+    state.savingDestination = true;
+    try {
+      const res = await api("/api/settings", { method: "POST", body: { output_dir: value } });
+      const saved = settingsFromResponse(res, value);
+      applyDefaultDestination(saved, scope, previousDefault);
+      if (notify) showToast("Default folder updated.", "success", 2600);
+      return saved;
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (scope === "batch") {
+        showBatchError(payload);
+        showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
+      } else {
+        showDestError(payload);
+      }
+      return null;
+    } finally {
+      state.savingDestination = false;
+    }
+  }
+
+  async function saveDestinationChoice(choice) {
+    try {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: { output_dir: state.settings.output_dir, destination_choice: choice }
+      });
+      settingsFromResponse(res, state.settings.output_dir);
+      return true;
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+      return false;
+    }
+  }
+
+  async function handleDestinationSelection(value, scope) {
+    const folder = String(value || "").trim();
+    if (!folder) {
       showDestError({
         title: "Choose a destination folder",
         message: "The destination folder is empty.",
@@ -781,29 +911,124 @@
       });
       return false;
     }
-    if (value === state.settings.output_dir) {
-      state.destinationDirty = false;
-      hideDestError();
+    hideDestError();
+    if (state.destinationPrompt) closeDestinationPrompt();
+    if (folder === state.settings.output_dir) {
+      if (scope === "batch") applyBatchDestination(folder);
+      else applySingleDestination(folder, "default");
       return true;
     }
-    if (state.savingDestination) return false;
-    state.savingDestination = true;
-    try {
-      const res = await api("/api/settings", { method: "POST", body: { output_dir: value } });
-      const saved = res.output_dir || (res.settings && res.settings.output_dir) || value;
-      state.settings.output_dir = saved;
-      state.destinationDirty = false;
-      el.destinationInput.value = saved;
-      hideDestError();
-      updatePreviewDestText();
-      updateOutputFolderPath();
-      showToast("Destination folder updated.", "success", 2600);
+    const choice = state.settings.destination_choice || "ask";
+    if (choice === "default") {
+      const saved = await commitDefaultDestination(folder, scope, true);
+      return saved !== null;
+    }
+    if (choice === "once") {
+      if (scope === "batch") applyBatchDestination(folder);
+      else applySingleDestination(folder, "once");
       return true;
+    }
+    showDestinationPrompt(scope, folder);
+    return "prompt";
+  }
+
+  async function handleDestinationPromptOnce() {
+    if (!state.destinationPrompt || state.destinationSaving) return;
+    if (el.destinationRemember.checked) {
+      state.destinationSaving = true;
+      setDestinationPromptBusy(true);
+      try {
+        const ok = await saveDestinationChoice("once");
+        if (!ok) return;
+      } finally {
+        state.destinationSaving = false;
+        setDestinationPromptBusy(false);
+      }
+    }
+    const prompt = state.destinationPrompt;
+    if (!prompt) return;
+    closeDestinationPrompt();
+    if (prompt.scope === "batch") applyBatchDestination(prompt.value);
+    else applySingleDestination(prompt.value, "once");
+  }
+
+  async function handleDestinationPromptDefault() {
+    const prompt = state.destinationPrompt;
+    if (!prompt || state.destinationSaving) return;
+    const remember = !!el.destinationRemember.checked;
+    const previousDefault = state.settings.output_dir;
+    state.destinationSaving = true;
+    setDestinationPromptBusy(true);
+    try {
+      const body = { output_dir: prompt.value };
+      if (remember) body.destination_choice = "default";
+      const res = await api("/api/settings", { method: "POST", body });
+      const saved = settingsFromResponse(res, prompt.value);
+      closeDestinationPrompt();
+      applyDefaultDestination(saved, prompt.scope, previousDefault);
+      showToast("Default folder updated.", "success", 2600);
     } catch (err) {
-      showDestError(payloadFromError(err));
-      return false;
+      const payload = payloadFromError(err);
+      if (prompt.scope === "batch") showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
     } finally {
-      state.savingDestination = false;
+      state.destinationSaving = false;
+      setDestinationPromptBusy(false);
+    }
+  }
+
+  function handleDestinationPromptCancel() {
+    if (!state.destinationPrompt || state.destinationSaving) return;
+    const scope = state.destinationPrompt.scope;
+    closeDestinationPrompt();
+    if (scope === "batch") el.batchBrowseBtn.focus();
+    else el.destinationInput.focus();
+  }
+
+  async function handleAskDestination() {
+    if (state.destinationSaving || (state.settings.destination_choice || "ask") === "ask") return;
+    state.destinationSaving = true;
+    el.askDestinationBtn.disabled = true;
+    try {
+      const ok = await saveDestinationChoice("ask");
+      if (ok) showToast("Ninaman Downloader will ask each time a folder is chosen.", "info", 3200);
+    } finally {
+      state.destinationSaving = false;
+      el.askDestinationBtn.disabled = false;
+    }
+  }
+
+  async function handleResetSettings() {
+    if (state.settingsResetting || (state.batch.active && batchIsLocked())) return;
+    state.settingsResetting = true;
+    el.resetSettingsBtn.disabled = true;
+    try {
+      const res = await api("/api/settings/reset", { method: "POST", body: {} });
+      closeDestinationPrompt();
+      const payload = res.settings || {};
+      state.settings.output_dir = res.output_dir || payload.output_dir || "";
+      state.settings.destination_choice = res.destination_choice || payload.destination_choice || "ask";
+      if (Array.isArray(payload.recent)) {
+        state.settings.recent = payload.recent;
+        renderHistory(state.settings.recent);
+      }
+      if (Array.isArray(payload.active_job_ids)) state.settings.active_job_ids = payload.active_job_ids;
+      applySingleDestination(state.settings.output_dir, "default");
+      state.destinationDirty = false;
+      hideDownloadError();
+      updateDestinationChoiceUi();
+      updateOutputFolderPath();
+      if (state.batch.active) applyBatchDestination(state.settings.output_dir);
+      showToast("Settings reset to defaults.", "success", 3200);
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (state.batch.active) showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+    } finally {
+      state.settingsResetting = false;
+      el.resetSettingsBtn.disabled = !!(state.batch.active && batchIsLocked());
     }
   }
 
@@ -821,10 +1046,8 @@
         body: { initial: el.destinationInput.value.trim() || state.settings.output_dir }
       });
       if (res.path) {
-        el.destinationInput.value = res.path;
-        state.destinationDirty = res.path !== state.settings.output_dir;
-        updatePreviewDestText();
-        await commitDestination();
+        const outcome = await handleDestinationSelection(res.path, "single");
+        if (outcome === "prompt") el.destinationOnceBtn.focus();
       }
     } catch (err) {
       const payload = payloadFromError(err);
@@ -854,10 +1077,30 @@
     hideDestError();
     setDownloadSubmitting(true);
     try {
-      const saved = await commitDestination();
-      if (!saved) {
+      const prompt = state.destinationPrompt && state.destinationPrompt.scope === "single" ? state.destinationPrompt : null;
+      if (prompt) {
+        closeDestinationPrompt();
+        applySingleDestination(prompt.value, "once");
+      }
+      const value = el.destinationInput.value.trim();
+      if (!value) {
+        showDestError({
+          title: "Choose a destination folder",
+          message: "The destination folder is empty.",
+          hint: "Pick a folder such as Downloads or Music, or paste a path."
+        });
         el.destinationInput.focus();
         return;
+      }
+      if (value !== state.settings.output_dir) {
+        if (state.destinationMode !== "once") {
+          state.destinationMode = "once";
+          state.destinationDirty = true;
+          updatePreviewDestText();
+        }
+      } else {
+        state.destinationMode = "default";
+        state.destinationDirty = false;
       }
       const body = {
         url: state.info.url,
@@ -1740,6 +1983,9 @@
     state.batch.submitting = false;
     state.batch.browseBusy = false;
     state.batch.active = true;
+    if (state.destinationPrompt) closeDestinationPrompt();
+    state.batch.outputDir = state.settings.output_dir;
+    updateBatchDestinationDisplay();
     el.batchJobs.replaceChildren();
     el.batchJobs.hidden = true;
     hideBatchError();
@@ -1770,6 +2016,8 @@
     for (const slot of state.batch.slots) cancelSlotInspect(slot);
     stopAllBatchPolling();
     state.batch.active = false;
+    if (state.destinationPrompt) closeDestinationPrompt();
+    state.batch.outputDir = "";
     state.batch.slots = [];
     state.batch.jobs.clear();
     state.batch.submitting = false;
@@ -1858,6 +2106,7 @@
     el.batchExitBtn.disabled = locked;
     el.batchExitBtn.title = locked ? "Wait for downloads to finish or cancel them before leaving batch mode." : "";
     el.batchBrowseBtn.disabled = locked || state.batch.browseBusy;
+    el.resetSettingsBtn.disabled = locked || state.settingsResetting;
 
     el.batchDownloadBtn.disabled = locked || anyInspecting || nonEmpty === 0;
     el.batchDownloadBtn.classList.toggle("is-busy", submitting);
@@ -2381,6 +2630,7 @@
 
   async function handleBatchBrowse() {
     if (!state.batch.active || state.batch.browseBusy || batchIsLocked()) return;
+    hideBatchError();
     state.batch.browseBusy = true;
     const label = el.batchBrowseBtn.querySelector(".btn-label");
     el.batchBrowseBtn.disabled = true;
@@ -2389,18 +2639,11 @@
     try {
       const res = await api("/api/pick-folder", {
         method: "POST",
-        body: { initial: state.settings.output_dir }
+        body: { initial: state.batch.outputDir || state.settings.output_dir }
       });
       if (res.path) {
-        const savedRes = await api("/api/settings", { method: "POST", body: { output_dir: res.path } });
-        const saved = savedRes.output_dir || (savedRes.settings && savedRes.settings.output_dir) || res.path;
-        state.settings.output_dir = saved;
-        state.destinationDirty = false;
-        el.destinationInput.value = saved;
-        hideDestError();
-        updatePreviewDestText();
-        updateOutputFolderPath();
-        showToast("Destination folder updated.", "success", 2600);
+        const outcome = await handleDestinationSelection(res.path, "batch");
+        if (outcome === "prompt") el.destinationOnceBtn.focus();
       }
     } catch (err) {
       const payload = payloadFromError(err);
@@ -2416,6 +2659,11 @@
   async function handleBatchDownload() {
     if (!state.batch.active || batchIsLocked()) return;
     hideBatchError();
+    const prompt = state.destinationPrompt && state.destinationPrompt.scope === "batch" ? state.destinationPrompt : null;
+    if (prompt) {
+      closeDestinationPrompt();
+      applyBatchDestination(prompt.value);
+    }
     const slots = state.batch.slots;
     const selected = [];
     for (let index = 0; index < slots.length; index += 1) {
@@ -2450,7 +2698,7 @@
       format: slot.mode === "audio" ? validAudioFormat(slot.format) : "mp4",
       quality: slot.mode === "video" ? validQuality(slot.quality) : "Best"
     }));
-    const outputDir = state.settings.output_dir || "";
+    const outputDir = state.batch.outputDir || state.settings.output_dir || "";
 
     state.batch.submitting = true;
     refreshBatchControls();
@@ -3377,6 +3625,8 @@
     state.batch.submitting = false;
     state.batch.browseBusy = false;
     state.batch.active = true;
+    state.batch.outputDir = state.settings.output_dir;
+    updateBatchDestinationDisplay();
     el.batchJobs.replaceChildren();
     hideBatchError();
     el.batchResumeNote.hidden = false;
@@ -3404,6 +3654,7 @@
     const previous = state.settings;
     state.settings = {
       output_dir: payload.output_dir || previous.output_dir || "",
+      destination_choice: typeof payload.destination_choice === "string" ? payload.destination_choice : (previous.destination_choice || "ask"),
       active_job_ids: Array.isArray(payload.active_job_ids)
         ? payload.active_job_ids
         : (Array.isArray(previous.active_job_ids) ? previous.active_job_ids : []),
@@ -3414,10 +3665,16 @@
     if (opts.forceDestination || (!state.destinationDirty && !inputFocused)) {
       el.destinationInput.value = state.settings.output_dir;
       state.destinationDirty = false;
+      state.destinationMode = "default";
       hideDestError();
     }
+    if (state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previous.output_dir)) {
+      state.batch.outputDir = state.settings.output_dir;
+    }
+    updateDestinationChoiceUi();
     updatePreviewDestText();
     updateOutputFolderPath();
+    updateBatchDestinationDisplay();
     renderHistory(state.settings.recent);
   }
 
@@ -3550,10 +3807,12 @@
     el.destinationInput.addEventListener("keydown", async (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        const ok = await commitDestination();
-        if (ok) el.destinationInput.blur();
+        const outcome = await handleDestinationSelection(el.destinationInput.value, "single");
+        if (outcome === true) el.destinationInput.blur();
+        else if (outcome === "prompt") el.destinationOnceBtn.focus();
       } else if (event.key === "Escape") {
         el.destinationInput.value = state.settings.output_dir;
+        state.destinationMode = "default";
         state.destinationDirty = false;
         hideDestError();
         updatePreviewDestText();
@@ -3562,6 +3821,11 @@
     });
     el.browseBtn.addEventListener("click", handleBrowse);
     el.downloadBtn.addEventListener("click", handleDownload);
+    el.destinationOnceBtn.addEventListener("click", handleDestinationPromptOnce);
+    el.destinationDefaultBtn.addEventListener("click", handleDestinationPromptDefault);
+    el.destinationCancelBtn.addEventListener("click", handleDestinationPromptCancel);
+    el.askDestinationBtn.addEventListener("click", handleAskDestination);
+    el.resetSettingsBtn.addEventListener("click", handleResetSettings);
 
     el.headerOpenFolder.addEventListener("click", revealHeaderFolder);
     el.openFolderBtn.addEventListener("click", revealCurrentJobFolder);
@@ -3606,6 +3870,10 @@
       if (!el.linkMoreMenu.hidden) {
         setLinkMenuOpen(false);
         el.linkPlusBtn.focus();
+      }
+      if (!el.destinationPrompt.hidden) {
+        handleDestinationPromptCancel();
+        return;
       }
       if (!el.linkAlert.hidden && el.linkForm.hidden === false) hideLinkAlert();
     });

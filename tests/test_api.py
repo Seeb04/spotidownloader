@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-from cadence.config import ConfigStore
+from cadence.config import ConfigStore, default_output_dir
 from cadence.downloader import clear_inspect_cache
 from cadence.errors import AppError, DownloadCancelled
 from cadence.jobs import JobManager
@@ -130,8 +130,53 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(Path(payload["output_dir"]), self.out.resolve())
         self.assertEqual(payload["active_job_ids"], [])
+        self.assertEqual(payload["destination_choice"], "ask")
         self.assertEqual(payload["recent"], [])
         self.assertTrue(payload["version"])
+
+    def test_destination_choice_and_reset_settings(self):
+        chosen = self.tmp / "chosen"
+        status, _headers, _raw, payload = self.request("POST", "/api/settings", {"output_dir": str(chosen), "destination_choice": "once"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["destination_choice"], "once")
+        reloaded = ConfigStore(self.tmp / "config.json")
+        self.assertEqual(reloaded.destination_choice(), "once")
+
+        status, _headers, _raw, payload = self.request("POST", "/api/settings", {"output_dir": str(chosen), "destination_choice": "nope"})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "INVALID_DESTINATION_CHOICE")
+        self.assertEqual(ConfigStore(self.tmp / "config.json").get_output_dir(), str(chosen.resolve()))
+
+        status, _headers, _raw, payload = self.request("POST", "/api/settings", {"output_dir": str(chosen), "destination_choice": "default"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["destination_choice"], "default")
+
+        status, _headers, _raw, payload = self.request("POST", "/api/settings/reset", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["destination_choice"], "ask")
+        self.assertEqual(Path(payload["output_dir"]), Path(default_output_dir()))
+        reloaded = ConfigStore(self.tmp / "config.json")
+        self.assertEqual(reloaded.destination_choice(), "ask")
+        self.assertEqual(reloaded.get_output_dir(), str(default_output_dir()))
+
+        # Per-job and per-batch folders do not overwrite the saved default.
+        single_dir = self.tmp / "single_only"
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs", {"url": "https://example.com/watch?v=once", "mode": "audio", "format": "mp3", "output_dir": str(single_dir)})
+        self.assertEqual(status, 202)
+        single = self.wait_for_job(payload["job"]["id"])["job"]
+        self.assertEqual(Path(single["output_dir"]), single_dir.resolve())
+        self.assertTrue((single_dir / "File One.mp3").exists())
+        self.assertEqual(ConfigStore(self.tmp / "config.json").get_output_dir(), str(default_output_dir()))
+
+        batch_dir = self.tmp / "batch_only"
+        items = [{"url": "https://example.com/watch?v=batch-once", "mode": "audio", "format": "mp3"}]
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": items, "output_dir": str(batch_dir)})
+        self.assertEqual(status, 202)
+        batch = self.wait_for_job(payload["jobs"][0]["job"]["id"])["job"]
+        self.assertEqual(Path(batch["output_dir"]), batch_dir.resolve())
+        self.assertTrue((batch_dir / "File One.mp3").exists())
+        self.assertEqual(ConfigStore(self.tmp / "config.json").get_output_dir(), str(default_output_dir()))
 
     def test_update_destination_and_reject_bad_folder(self):
         new_dir = self.tmp / "music" / "cadence"

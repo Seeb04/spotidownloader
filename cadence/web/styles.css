@@ -182,6 +182,83 @@ svg {
   font-size: 12px;
 }
 
+.output-folder-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+}
+
+.output-folder-actions .text-btn {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.destination-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+
+.destination-prompt-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.destination-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.destination-prompt-actions .btn-small {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.remember-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-choice input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.destination-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
 .app-heading {
   min-width: 0;
 }
@@ -1230,6 +1307,13 @@ svg {
   margin-top: 15px;
 }
 
+.destination-label-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .destination-field {
   display: flex;
   align-items: center;
@@ -1388,6 +1472,23 @@ svg {
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.4;
+}
+
+.batch-destination {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.batch-destination-path {
+  color: var(--text-soft);
+}
+
+.batch-destination .destination-tag {
+  margin-left: 4px;
+  vertical-align: middle;
 }
 
 .batch-head-actions {
@@ -3085,8 +3186,23 @@ svg {
   }
 
   .output-folder-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
     margin-bottom: 14px;
     padding-left: 10px;
+  }
+
+  .output-folder-path {
+    flex: 1 1 calc(100% - 110px);
+  }
+
+  .output-folder-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  .output-folder-actions .output-ask-btn {
+    margin-right: auto;
   }
 
   .output-folder-bar .btn {

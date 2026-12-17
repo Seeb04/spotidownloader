@@ -160,6 +160,7 @@ class JobManager:
             active = sorted(self._active_ids)
         return {
             "output_dir": self.store.get_output_dir(),
+            "destination_choice": self.store.destination_choice(),
             "active_job_ids": active,
             "recent": self.store.recent(),
             "version": __version__,

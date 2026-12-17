@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_RECENT_LIMIT = 12
+DESTINATION_CHOICES = ("ask", "once", "default")
 
 
 def default_output_dir() -> Path:
@@ -35,6 +36,7 @@ class ConfigStore:
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {
             "output_dir": str(default_output_dir()),
+            "destination_choice": "ask",
             "recent": [],
         }
         self._load()
@@ -52,6 +54,9 @@ class ConfigStore:
         recent = raw.get("recent")
         if isinstance(recent, list):
             self._data["recent"] = [entry for entry in recent if isinstance(entry, dict)][:DEFAULT_RECENT_LIMIT]
+        choice = raw.get("destination_choice")
+        if isinstance(choice, str) and choice in DESTINATION_CHOICES:
+            self._data["destination_choice"] = choice
 
     def _save(self) -> None:
         try:
@@ -73,6 +78,25 @@ class ConfigStore:
             self._data["output_dir"] = cleaned
             self._save()
             return cleaned
+
+    def destination_choice(self) -> str:
+        with self._lock:
+            return str(self._data.get("destination_choice") or "ask")
+
+    def set_destination_choice(self, value: str) -> str:
+        cleaned = str(value or "").strip().lower()
+        if cleaned not in DESTINATION_CHOICES:
+            raise ValueError(f"Unknown destination choice: {value!r}")
+        with self._lock:
+            self._data["destination_choice"] = cleaned
+            self._save()
+            return cleaned
+
+    def reset_settings(self) -> None:
+        with self._lock:
+            self._data["output_dir"] = str(default_output_dir())
+            self._data["destination_choice"] = "ask"
+            self._save()
 
     def recent(self) -> list[dict[str, Any]]:
         with self._lock:

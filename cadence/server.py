@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .config import ConfigStore
+from .config import DESTINATION_CHOICES, ConfigStore
 from .downloader import fetch_image, get_health, inspect_link
 from .errors import AppError
 from .jobs import JobManager
@@ -380,14 +380,28 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "job": job})
             return
 
+        if path == "/api/settings/reset":
+            self._read_json()
+            self.server.store.reset_settings()
+            payload = self.server.manager.settings_payload()
+            self._send_json(200, {"ok": True, "output_dir": payload["output_dir"], "destination_choice": payload["destination_choice"], "settings": payload})
+            return
+
         if path == "/api/settings":
             body = self._read_json()
             output_dir = body.get("output_dir")
             if not isinstance(output_dir, str):
                 raise AppError("INVALID_OUTPUT_DIR", "Choose a destination folder", "The destination folder must be a path as text.", "Pick a folder such as Downloads or Music.")
+            choice = body.get("destination_choice")
+            if choice is not None:
+                if not isinstance(choice, str) or choice.strip().lower() not in DESTINATION_CHOICES:
+                    raise AppError("INVALID_DESTINATION_CHOICE", "That folder prompt choice isn't valid", "Choose whether chosen folders are used once or saved as the default.", "Reset the folder prompt and try again.")
+                choice = choice.strip().lower()
             saved = self.server.manager.set_output_dir(output_dir)
+            if choice is not None:
+                self.server.store.set_destination_choice(choice)
             payload = self.server.manager.settings_payload()
-            self._send_json(200, {"ok": True, "output_dir": saved, "settings": payload})
+            self._send_json(200, {"ok": True, "output_dir": saved, "destination_choice": payload["destination_choice"], "settings": payload})
             return
 
         if path == "/api/pick-folder":

@@ -119,6 +119,53 @@ class UiContractTests(unittest.TestCase):
             with self.subTest(css=token):
                 self.assertIn(token, self.css)
 
+    def test_destination_prompt_controls_are_present(self):
+        required_html = [
+            'id="destination-prompt"',
+            'id="destination-prompt-title"',
+            'id="destination-once-btn">This download only</button>',
+            'id="destination-default-btn">Make default</button>',
+            'id="destination-cancel-btn">Cancel</button>',
+            'id="destination-remember"',
+            "<span>Remember my choice</span>",
+            'id="destination-tag"',
+            'id="ask-destination-btn"',
+            'id="reset-settings-btn"',
+            'id="batch-destination-path"',
+            'id="batch-destination-tag"',
+            ">Ask each time</button>",
+            ">Reset settings</button>",
+            ">This batch only</span>",
+        ]
+        for token in required_html:
+            with self.subTest(html=token):
+                self.assertIn(token, self.html)
+        for token in [
+            "destination_choice",
+            "/api/settings/reset",
+            "handleDestinationSelection",
+            "handleDestinationPromptOnce",
+            "handleDestinationPromptDefault",
+            "handleDestinationPromptCancel",
+            "handleAskDestination",
+            "handleResetSettings",
+            "This batch only",
+            "This download only",
+            "Settings reset to defaults.",
+        ]:
+            with self.subTest(js=token):
+                self.assertIn(token, self.js)
+        for token in [
+            ".output-folder-actions",
+            ".destination-prompt",
+            ".destination-prompt-actions",
+            ".remember-choice",
+            ".destination-tag",
+            ".batch-destination",
+        ]:
+            with self.subTest(css=token):
+                self.assertIn(token, self.css)
+
     def test_browser_only_and_removed_dom_is_gone(self):
         removed_ids = ["goodbye", "tool-chips", "quit-btn", "footer-version", "clear-url-btn", "url-hint", "change-link-btn", "download-note", "job-open-folder", "log-count", "app-shell"]
         # app-shell itself stays as the layout wrapper; the rest must be gone.
