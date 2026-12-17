@@ -339,6 +339,27 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(payload["active_job_ids"], [])
         self.assertEqual(payload["recent"], [])
 
+    def test_save_job_log_writes_file_and_handles_missing_job(self):
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs", {"url": "https://example.com/watch?v=fast", "mode": "audio", "format": "mp3"})
+        self.assertEqual(status, 202)
+        job_id = payload["job"]["id"]
+        self.wait_for_job(job_id)
+        status, _headers, _raw, payload = self.request("POST", f"/api/jobs/{job_id}/log", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        log_path = Path(payload["path"])
+        self.assertTrue(log_path.is_file())
+        self.assertEqual(log_path.parent, self.tmp / "logs")
+        text = log_path.read_text(encoding="utf-8")
+        self.assertIn("Ninaman Downloader log", text)
+        self.assertIn("Status: completed", text)
+        self.assertIn("https://example.com/watch?v=fast", text)
+        self.assertIn("Made a file", text)
+
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/missing-job/log", {})
+        self.assertEqual(status, 404)
+        self.assertEqual(payload["error"]["code"], "JOB_NOT_FOUND")
+
     def test_missing_jobs_and_reveal_errors(self):
         status, _headers, _raw, payload = self.request("GET", "/api/jobs/doesnotexist?after=0")
         self.assertEqual(status, 404)

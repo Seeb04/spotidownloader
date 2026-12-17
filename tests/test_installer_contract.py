@@ -29,6 +29,8 @@ class InstallerContractTests(unittest.TestCase):
             "PrepareToInstall",
             "/silent /install",
             "developer.microsoft.com/microsoft-edge/webview2",
+            'Name: "{app}\\Uninstall {#AppName}"',
+            "{uninstallexe}",
         ]:
             with self.subTest(token=token):
                 self.assertIn(token, self.iss)

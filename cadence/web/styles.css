@@ -2825,6 +2825,23 @@ svg {
 .log-line[data-level="warn"] .log-message { color: var(--warning); }
 .log-line[data-level="error"] .log-message { color: var(--danger); }
 
+.log-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 9px;
+}
+
+.log-actions .text-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.batch-job .log-actions {
+  gap: 10px;
+  margin-top: 6px;
+}
+
 /* History */
 .history-panel {
   padding-bottom: 14px;

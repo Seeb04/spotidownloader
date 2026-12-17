@@ -56,6 +56,8 @@ class UiContractTests(unittest.TestCase):
             'id="output-folder-path"',
             'id="sites-dropdown"',
             "<span>Supported sites</span>",
+            'id="copy-log-btn">Copy log</button>',
+            'id="save-log-btn">Save to file</button>',
         ]
         for phrase in required_html:
             with self.subTest(phrase=phrase):
@@ -63,6 +65,9 @@ class UiContractTests(unittest.TestCase):
         self.assertIn("Spotify links are audio only.", self.js)
         self.assertIn("Download complete.", self.js)
         self.assertIn("No link", self.html)
+        for token in ["copy-log-btn", "save-log-btn", "buildLogText", "/log"]:
+            with self.subTest(token=token):
+                self.assertIn(token, self.js)
 
     def test_supported_sites_dropdown_lists_services(self):
         sites = [

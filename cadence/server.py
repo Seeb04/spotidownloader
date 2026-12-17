@@ -41,6 +41,45 @@ def default_web_dir() -> Path:
     return Path(__file__).resolve().parent / "web"
 
 
+def format_job_log(snapshot: dict[str, Any]) -> str:
+    job = snapshot.get("job") if isinstance(snapshot.get("job"), dict) else {}
+    logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), list) else []
+    mode_line = f"{job.get('mode') or ''} / {job.get('format') or ''}"
+    if job.get("mode") == "video" and job.get("quality"):
+        mode_line += f" / {job.get('quality')}"
+    lines = [
+        "Ninaman Downloader log",
+        f"Job: {job.get('title') or 'Untitled'}",
+        f"URL: {job.get('url') or ''}",
+        f"Source: {job.get('source_label') or ''}",
+        f"Mode: {mode_line}",
+        f"Status: {job.get('status') or ''}",
+        f"Output folder: {job.get('output_dir') or ''}",
+        f"Created: {job.get('created_at') or ''}",
+        f"Started: {job.get('started_at') or ''}",
+        f"Finished: {job.get('finished_at') or ''}",
+    ]
+    error = job.get("error") if isinstance(job.get("error"), dict) else None
+    if error:
+        lines.append(f"Error: {error.get('title') or ''}")
+        if error.get("message"):
+            lines.append(f"Message: {error['message']}")
+        if error.get("hint"):
+            lines.append(f"Hint: {error['hint']}")
+        if error.get("detail"):
+            lines.append(f"Detail: {error['detail']}")
+    files = job.get("files") if isinstance(job.get("files"), list) else []
+    if files:
+        lines.append("Files:")
+        lines.extend(f"  {path}" for path in files)
+    lines.extend(["", "Log:"])
+    for entry in logs:
+        if not isinstance(entry, dict):
+            continue
+        lines.append(f"[{entry.get('time') or ''}] {str(entry.get('level') or 'info').upper()} {entry.get('message') or ''}")
+    return "\n".join(lines) + "\n"
+
+
 class CadenceServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -293,6 +332,36 @@ class CadenceHandler(BaseHTTPRequestHandler):
             )
             snapshots = [self.server.manager.get_job(job["id"], after=0) for job in jobs]
             self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
+            return
+
+        match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/log", path)
+        if match:
+            self._read_json()
+            job_id = match.group(1)
+            snapshot = self.server.manager.get_job(job_id, after=None)
+            if snapshot is None:
+                raise AppError(
+                    "JOB_NOT_FOUND",
+                    "That download is no longer available",
+                    "Ninaman Downloader doesn't have a record of this job anymore.",
+                    "Start the download again, then save its log.",
+                    status=404,
+                )
+            logs_dir = self.server.store.path.parent / "logs"
+            log_path = logs_dir / f"NinamanDownloader-log-{job_id}.log"
+            try:
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(format_job_log(snapshot), encoding="utf-8")
+            except OSError as exc:
+                raise AppError(
+                    "LOG_SAVE_FAILED",
+                    "Couldn't save the log",
+                    "Ninaman Downloader couldn't write the log file.",
+                    "Check that your profile folder is writable, then try again.",
+                    detail=str(exc),
+                    status=500,
+                ) from exc
+            self._send_json(200, {"ok": True, "path": str(log_path)})
             return
 
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/cancel", path)

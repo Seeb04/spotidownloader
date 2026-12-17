@@ -97,7 +97,7 @@
     "job-message", "job-progress-detail", "progress-track", "progress-fill", "transfer-stats", "stat-bytes",
     "stat-speed", "stat-eta", "job-tracks", "tracks-count", "job-track-list", "job-error", "job-error-title",
     "job-error-message", "job-error-hint", "job-error-detail", "job-error-raw", "job-actions", "cancel-btn",
-    "open-folder-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "history-empty",
+    "open-folder-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "copy-log-btn", "save-log-btn", "history-empty",
     "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path", "sites-dropdown",
     "link-more", "link-plus-btn", "link-more-menu", "batch-start-btn", "batch-panel", "batch-count",
     "batch-browse-btn", "batch-exit-btn", "batch-resume-note", "batch-slots", "batch-add-btn",
@@ -1384,6 +1384,102 @@
   }
 
   // ── Activity log ─────────────────────────────────────────────────────────
+
+  function buildLogText(job, logs) {
+    const lines = [
+      "Ninaman Downloader log",
+      `Job: ${job.title || "Untitled"}`,
+      `URL: ${job.url || ""}`,
+      `Status: ${job.status || ""}`,
+      `Output folder: ${job.output_dir || ""}`,
+    ];
+    if (job.error) {
+      lines.push(`Error: ${job.error.title || ""}`);
+      if (job.error.message) lines.push(`Message: ${job.error.message}`);
+      if (job.error.hint) lines.push(`Hint: ${job.error.hint}`);
+      if (job.error.detail) lines.push(`Detail: ${job.error.detail}`);
+    }
+    const files = Array.isArray(job.files) ? job.files : [];
+    if (files.length) {
+      lines.push("Files:");
+      for (const file of files) lines.push(`  ${file}`);
+    }
+    lines.push("", "Log:");
+    for (const entry of logs || []) {
+      lines.push(`[${formatClock(entry.time)}] ${String(entry.level || "info").toUpperCase()} ${entry.message || ""}`);
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        // Fall back to the legacy selection copy below.
+      }
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function copySingleLog() {
+    if (!state.job) return;
+    const ok = await copyText(buildLogText(state.job, state.logs));
+    if (ok) showToast("Log copied.", "success", 2600);
+    else showToast("Couldn't copy the log. Use Save to file instead.", "error", 5200);
+  }
+
+  async function saveLogFor(jobId, button) {
+    if (!jobId) return;
+    const original = button ? button.textContent : "";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Saving…";
+    }
+    try {
+      const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/log`, { method: "POST", body: {} });
+      showToast(`Log saved: ${res.path}`, "success", 7000);
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = original || "Save to file";
+      }
+    }
+  }
+
+  async function saveSingleLog() {
+    if (!state.job) return;
+    await saveLogFor(state.job.id, el.saveLogBtn);
+  }
+
+  async function copyBatchLog(entryId) {
+    const entry = state.batch.jobs.get(entryId);
+    if (!entry || !entry.job) return;
+    const ok = await copyText(buildLogText(entry.job, entry.logs));
+    if (ok) showToast("Log copied.", "success", 2600);
+    else showToast("Couldn't copy the log. Use Save to file instead.", "error", 5200);
+  }
+
+  async function saveBatchLog(entryId, button) {
+    await saveLogFor(entryId, button);
+  }
 
   function appendLogEntry(entry) {
     const li = document.createElement("li");
@@ -2821,7 +2917,18 @@
     logSummary.append(logSummaryText, icon("chevron", "icon chevron"));
     const logLines = document.createElement("ol");
     logLines.className = "log-lines";
-    logDetails.append(logSummary, logLines);
+    const logActions = document.createElement("div");
+    logActions.className = "log-actions";
+    const copyLogBtn = document.createElement("button");
+    copyLogBtn.type = "button";
+    copyLogBtn.className = "text-btn";
+    copyLogBtn.textContent = "Copy log";
+    const saveLogBtn = document.createElement("button");
+    saveLogBtn.type = "button";
+    saveLogBtn.className = "text-btn";
+    saveLogBtn.textContent = "Save to file";
+    logActions.append(copyLogBtn, saveLogBtn);
+    logDetails.append(logSummary, logLines, logActions);
 
     root.append(head, stages, progress, tracksDetails, errorBox, actions, logDetails);
 
@@ -2829,6 +2936,8 @@
     openFolderBtn.addEventListener("click", () => revealBatchEntryFolder(entry.id));
     retryBtn.addEventListener("click", () => handleBatchRetry(entry.id));
     dismissBtn.addEventListener("click", () => handleBatchDismiss(entry.id));
+    copyLogBtn.addEventListener("click", () => copyBatchLog(entry.id));
+    saveLogBtn.addEventListener("click", () => saveBatchLog(entry.id, saveLogBtn));
     logDetails.addEventListener("toggle", () => {
       if (logDetails.open) logLines.scrollTop = logLines.scrollHeight;
     });
@@ -3470,6 +3579,8 @@
     el.batchDownloadBtn.addEventListener("click", handleBatchDownload);
     el.batchBrowseBtn.addEventListener("click", handleBatchBrowse);
 
+    el.copyLogBtn.addEventListener("click", copySingleLog);
+    el.saveLogBtn.addEventListener("click", saveSingleLog);
     el.logDetails.addEventListener("toggle", () => {
       if (el.logDetails.open) {
         el.logLines.scrollTop = el.logLines.scrollHeight;
