@@ -18,6 +18,8 @@ htmlcov/
 # Build outputs
 build/
 dist/
+public/
+.vercel/
 *.log
 
 # Downloaded runtime binaries (restored by scripts/fetch_ffmpeg.py and the installer build)

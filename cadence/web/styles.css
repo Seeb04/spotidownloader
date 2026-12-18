@@ -147,118 +147,6 @@ svg {
   margin-bottom: 12px;
 }
 
-.output-folder-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 18px;
-  padding: 7px 8px 7px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-panel);
-}
-
-.output-folder-label {
-  flex: none;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.output-folder-path {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--text-soft);
-  font-size: 12.5px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.output-folder-bar .btn {
-  flex: none;
-  min-height: 32px;
-  padding: 6px 10px;
-  font-size: 12px;
-}
-
-.output-folder-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 12px;
-}
-
-.output-folder-actions .text-btn {
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.destination-prompt {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--accent-line);
-  border-radius: 12px;
-  background: var(--accent-soft);
-}
-
-.destination-prompt-title {
-  margin: 0;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.destination-prompt-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-}
-
-.destination-prompt-actions .btn-small {
-  min-height: 34px;
-  padding: 6px 12px;
-  font-size: 12.5px;
-}
-
-.remember-choice {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 4px;
-  color: var(--text-soft);
-  font-size: 12px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.remember-choice input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.destination-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10px;
-  font-weight: 650;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-
 .app-heading {
   min-width: 0;
 }
@@ -685,8 +573,7 @@ svg {
   line-height: 1.3;
 }
 
-.url-field input:focus-visible,
-.destination-field input:focus-visible {
+.url-field input:focus-visible {
   box-shadow: none;
 }
 
@@ -1045,17 +932,6 @@ svg {
   color: var(--text-muted);
 }
 
-.meta-dest {
-  max-width: 100%;
-}
-
-.meta-dest dd span {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Track list preview */
 .track-preview {
   margin-top: 16px;
@@ -1299,86 +1175,6 @@ svg {
   transform: translateY(-50%);
 }
 
-/* Destination */
-.destination-row {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  margin-top: 15px;
-}
-
-.destination-label-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.destination-field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  padding: 4px 5px 4px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-input);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.destination-field:focus-within {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
-.destination-field > .icon {
-  width: 16px;
-  height: 16px;
-  color: var(--text-muted);
-}
-
-.destination-field input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12.5px;
-  text-overflow: ellipsis;
-}
-
-.destination-field .btn {
-  flex: none;
-  min-height: 32px;
-  height: 32px;
-  padding: 0 11px;
-  border-color: var(--border);
-  background: var(--bg-panel-2);
-  color: var(--text-soft);
-  font-size: 12px;
-}
-
-.destination-field .btn:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.field-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.destination-field.has-error {
-  border-color: var(--danger);
-}
-
 /* Actions */
 .preview-actions {
   display: flex;
@@ -1472,23 +1268,6 @@ svg {
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.4;
-}
-
-.batch-destination {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.batch-destination-path {
-  color: var(--text-soft);
-}
-
-.batch-destination .destination-tag {
-  margin-left: 4px;
-  vertical-align: middle;
 }
 
 .batch-head-actions {
@@ -2964,7 +2743,7 @@ svg {
 
 .history-item {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
+  grid-template-columns: 34px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   padding: 9px 0;
@@ -3038,17 +2817,6 @@ svg {
 .history-meta .meta-fail {
   color: var(--danger);
   font-weight: 600;
-}
-
-.history-action {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-}
-
-.history-action:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 /* ── Toasts ─────────────────────────────────────────────────────────────── */
@@ -3142,10 +2910,6 @@ svg {
     grid-template-columns: minmax(0, 1.38fr) minmax(310px, 0.86fr);
     gap: 18px;
   }
-
-  .meta-dest dd span {
-    max-width: 190px;
-  }
 }
 
 @media (max-width: 960px) {
@@ -3161,10 +2925,6 @@ svg {
     display: grid;
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
     align-items: start;
-  }
-
-  .meta-dest dd span {
-    max-width: 280px;
   }
 }
 
@@ -3183,35 +2943,6 @@ svg {
 
   .app-purpose {
     font-size: 12.5px;
-  }
-
-  .output-folder-bar {
-    flex-wrap: wrap;
-    row-gap: 8px;
-    margin-bottom: 14px;
-    padding-left: 10px;
-  }
-
-  .output-folder-path {
-    flex: 1 1 calc(100% - 110px);
-  }
-
-  .output-folder-actions {
-    flex: 1 1 100%;
-    justify-content: flex-end;
-  }
-
-  .output-folder-actions .output-ask-btn {
-    margin-right: auto;
-  }
-
-  .output-folder-bar .btn {
-    width: 34px;
-    padding: 6px;
-  }
-
-  .output-folder-bar .btn span {
-    display: none;
   }
 
   .link-panel {
@@ -3310,14 +3041,6 @@ svg {
 
   .media-title {
     font-size: 19px;
-  }
-
-  .meta-dest {
-    flex-basis: 100%;
-  }
-
-  .meta-dest dd span {
-    max-width: 100%;
   }
 
   .options {
