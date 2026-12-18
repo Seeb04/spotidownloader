@@ -214,3 +214,13 @@ To build only the standalone app executable:
 ```
 
 Either way, use the window close button to exit the packaged app; closing cancels any running download. The app finds FFmpeg beside the executable first (`ffmpeg\bin\ffmpeg.exe` when installed) and falls back to `vendor\ffmpeg\bin` in a source clone before checking `PATH`. QuickJS is found at `js\qjs.exe` when installed and `vendor\quickjs\qjs.exe` in a source clone.
+
+## Web worker container
+
+The website build serves static files from `public/` on Vercel and talks to a standalone worker container built from this repo.
+
+- `requirements-web.txt` installs `yt-dlp`, `spotDL` and `mutagen` without `pywebview`.
+- `Dockerfile` is a multi-stage image: it downloads and SHA-256-checks QuickJS-NG `v0.18.0` (`qjs-linux-x86_64`), installs `ffmpeg`/`ffprobe` from Debian, installs `requirements-web.txt`, copies `cadence/`, exposes port `8000`, and runs `python -m cadence.web_worker` with a `/api/health` healthcheck.
+- `fly.toml` in the repo root describes a single 2 GB Fly.io machine on internal port 8000 with auto-stop disabled so jobs and TTL cleanup keep running.
+- Worker environment: `PORT=8000`, `HOST=0.0.0.0`, `JOB_ROOT=/tmp/ninaman-web`, `JOB_TTL_SECONDS=1800`, `ALLOWED_ORIGINS` (comma-separated Vercel origins), `MAX_ACTIVE_PER_CLIENT=2`, `INSPECT_RATE_LIMIT=30`, `JOBS_RATE_LIMIT=10`, `MAX_STORED_BYTES=2147483648`.
+- Build and run the image with `docker build -t ninaman-web-worker .` and `docker run -p 8000:8000 -e ALLOWED_ORIGINS=http://127.0.0.1:3000 ninaman-web-worker`.
