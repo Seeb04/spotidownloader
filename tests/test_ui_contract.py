@@ -49,7 +49,11 @@ class UiContractTests(unittest.TestCase):
             "Download as",
             "Audio format",
             "Video quality",
+            "Save to",
             ">Log</span>",
+            "<span>Open folder</span>",
+            '<span class="output-folder-label">Output folder</span>',
+            'id="output-folder-path"',
             'id="sites-dropdown"',
             "<span>Supported sites</span>",
             'id="copy-log-btn">Copy log</button>',
@@ -61,7 +65,7 @@ class UiContractTests(unittest.TestCase):
         self.assertIn("Spotify links are audio only.", self.js)
         self.assertIn("Download complete.", self.js)
         self.assertIn("No link", self.html)
-        for token in ["copy-log-btn", "save-log-btn", "buildLogText"]:
+        for token in ["copy-log-btn", "save-log-btn", "buildLogText", "/log"]:
             with self.subTest(token=token):
                 self.assertIn(token, self.js)
 
@@ -115,70 +119,56 @@ class UiContractTests(unittest.TestCase):
             with self.subTest(css=token):
                 self.assertIn(token, self.css)
 
-    def test_web_browser_download_controls_are_present(self):
-        banned_html = [
+    def test_destination_prompt_controls_are_present(self):
+        required_html = [
             'id="destination-prompt"',
-            'id="output-folder-path"',
-            'id="open-folder-btn"',
-            'id="batch-browse-btn"',
-            'id="header-change-folder"',
-            'id="header-open-folder"',
-            'id="reset-settings-btn"',
+            'id="destination-prompt-title"',
+            'id="destination-once-btn">This download only</button>',
+            'id="destination-default-btn">Make default</button>',
+            'id="destination-cancel-btn">Cancel</button>',
+            'id="destination-remember"',
+            "<span>Remember my choice</span>",
+            'id="destination-tag"',
             'id="ask-destination-btn"',
-            ">Save to<",
-            ">Open folder<",
+            'id="reset-settings-btn"',
+            'id="header-change-folder"',
+            'id="i-folder-change"',
+            'id="batch-destination-path"',
+            'id="batch-destination-tag"',
+            ">Ask each time</button>",
+            ">Reset settings</button>",
+            ">This batch only</span>",
         ]
-        for token in banned_html:
-            with self.subTest(banned_html=token):
-                self.assertNotIn(token, self.html)
-        banned_js = [
-            "pick-folder",
-            "/api/reveal",
-            "/api/settings/reset",
-            "/api/clear-history",
-            "destinationPrompt",
-            "destination_choice",
-            "output_dir",
-            "Output folder:",
-            "open-folder-btn",
-            "revealFolder",
-        ]
-        for token in banned_js:
-            with self.subTest(banned_js=token):
-                self.assertNotIn(token, self.js)
-        banned_css = [".output-folder-bar", ".destination-prompt", ".destination-row", ".destination-field"]
-        for token in banned_css:
-            with self.subTest(banned_css=token):
-                self.assertNotIn(token, self.css)
-
-        self.assertIn('<script src="/config.js"></script>', self.html)
-        self.assertLess(
-            self.html.index('<script src="/config.js"></script>'),
-            self.html.index('<script src="/assets/app.js"'),
-        )
-        for token in [
-            'id="download-file-btn"',
-            "<span>Download</span>",
-            'id="copy-log-btn">Copy log</button>',
-            'id="save-log-btn">Save to file</button>',
-        ]:
-            with self.subTest(required_html=token):
+        for token in required_html:
+            with self.subTest(html=token):
                 self.assertIn(token, self.html)
         for token in [
-            "NINAMAN_CONFIG",
-            "apiBase",
-            "X-Client-Id",
-            "ninaman.client.v1",
-            "/api/thumbnail",
-            "download-file-btn",
-            "download.url",
-            "Blob",
-            "NinamanDownloader-log-",
-            "ninaman.history.v1",
-            "NinamanInititated",
+            "destination_choice",
+            "/api/settings/reset",
+            "handleDestinationSelection",
+            "handleDestinationPromptOnce",
+            "handleDestinationPromptDefault",
+            "handleDestinationPromptCancel",
+            "handleAskDestination",
+            "handleResetSettings",
+            "handleHeaderChangeFolder",
+            "header-change-folder",
+            "This batch only",
+            "This download only",
+            "Settings reset to defaults.",
         ]:
-            with self.subTest(required_js=token):
+            with self.subTest(js=token):
                 self.assertIn(token, self.js)
+        for token in [
+            ".output-folder-actions",
+            ".destination-prompt",
+            ".destination-prompt-actions",
+            ".remember-choice",
+            ".destination-tag",
+            ".batch-destination",
+        ]:
+            with self.subTest(css=token):
+                self.assertIn(token, self.css)
 
     def test_browser_only_and_removed_dom_is_gone(self):
         removed_ids = ["goodbye", "tool-chips", "quit-btn", "footer-version", "clear-url-btn", "url-hint", "change-link-btn", "download-note", "job-open-folder", "log-count", "app-shell"]

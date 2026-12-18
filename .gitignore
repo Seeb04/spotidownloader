@@ -18,12 +18,11 @@ htmlcov/
 # Build outputs
 build/
 dist/
-public/
-.vercel/
 *.log
 
-# Local runtime binaries (optional for host development)
+# Downloaded runtime binaries (restored by scripts/fetch_ffmpeg.py and the installer build)
 vendor/ffmpeg/
+vendor/webview2/
 vendor/quickjs/
 
 # Editors and IDEs

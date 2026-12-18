@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import mimetypes
 import re
-import threading
-import time
 import traceback
-from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .config import ConfigStore
+from .config import DESTINATION_CHOICES, ConfigStore
 from .downloader import fetch_image, get_health, inspect_link
 from .errors import AppError
 from .jobs import JobManager
+from .system import pick_folder, reveal_in_folder
 
 LOGGER = logging.getLogger("cadence.server")
 
@@ -38,90 +35,49 @@ _ASSET_TYPES = {
     ".ico": "image/x-icon",
     ".html": "text/html; charset=utf-8",
 }
-_CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-_WEB_CLIENT_EXEMPT_PATHS = ("/api/health", "/api/thumbnail")
-_THUMBNAIL_HOST_SUFFIXES = (
-    "ytimg.com",
-    "ggpht.com",
-    "googleusercontent.com",
-    "scdn.co",
-    "spotifycdn.com",
-    "sndcdn.com",
-    "vimeocdn.com",
-    "bcbits.com",
-    "dmcdn.net",
-    "twimg.com",
-    "cdninstagram.com",
-    "fbcdn.net",
-    "tiktokcdn.com",
-    "tiktokcdn-us.com",
-    "redd.it",
-    "pinimg.com",
-)
-
-
-def _thumbnail_url_allowed(raw: str) -> bool:
-    try:
-        parsed = urlsplit(str(raw or ""))
-        port = parsed.port
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
-        return False
-    if port not in (None, 80, 443):
-        return False
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not host:
-        return False
-    return any(host == suffix or host.endswith("." + suffix) for suffix in _THUMBNAIL_HOST_SUFFIXES)
-
-
-def _content_disposition(filename: str) -> str:
-    fallback = "".join(
-        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_"
-        for ch in str(filename or "download")
-    ).strip() or "download"
-    encoded = quote(str(filename or "download"), safe="")
-    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
-
-
-@dataclass(frozen=True)
-class WebConfig:
-    allowed_origins: tuple[str, ...]
-    job_root: Path
-    job_ttl_seconds: int = 1800
-    max_active_per_client: int = 2
-    inspect_rate_limit: int = 30
-    jobs_rate_limit: int = 10
-    thumbnail_rate_limit: int = 120
-    rate_window_seconds: float = 60.0
-    max_stored_bytes: int = 2 * 1024**3
-
-    def origin_allowed(self, origin: str) -> bool:
-        if not origin:
-            return False
-        try:
-            parsed = urlsplit(origin)
-        except ValueError:
-            return False
-        if not parsed.scheme or not parsed.netloc:
-            return False
-        normalized = f"{parsed.scheme}://{parsed.netloc}"
-        for raw_pattern in self.allowed_origins:
-            pattern = str(raw_pattern or "").strip().rstrip("/")
-            if not pattern:
-                continue
-            if pattern == normalized:
-                return True
-            if pattern.startswith("https://*."):
-                suffix = pattern[len("https://*") :]
-                if parsed.scheme == "https" and parsed.netloc.endswith(suffix) and len(parsed.netloc) > len(suffix):
-                    return True
-        return False
 
 
 def default_web_dir() -> Path:
     return Path(__file__).resolve().parent / "web"
+
+
+def format_job_log(snapshot: dict[str, Any]) -> str:
+    job = snapshot.get("job") if isinstance(snapshot.get("job"), dict) else {}
+    logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), list) else []
+    mode_line = f"{job.get('mode') or ''} / {job.get('format') or ''}"
+    if job.get("mode") == "video" and job.get("quality"):
+        mode_line += f" / {job.get('quality')}"
+    lines = [
+        "Ninaman Downloader log",
+        f"Job: {job.get('title') or 'Untitled'}",
+        f"URL: {job.get('url') or ''}",
+        f"Source: {job.get('source_label') or ''}",
+        f"Mode: {mode_line}",
+        f"Status: {job.get('status') or ''}",
+        f"Output folder: {job.get('output_dir') or ''}",
+        f"Created: {job.get('created_at') or ''}",
+        f"Started: {job.get('started_at') or ''}",
+        f"Finished: {job.get('finished_at') or ''}",
+    ]
+    error = job.get("error") if isinstance(job.get("error"), dict) else None
+    if error:
+        lines.append(f"Error: {error.get('title') or ''}")
+        if error.get("message"):
+            lines.append(f"Message: {error['message']}")
+        if error.get("hint"):
+            lines.append(f"Hint: {error['hint']}")
+        if error.get("detail"):
+            lines.append(f"Detail: {error['detail']}")
+    files = job.get("files") if isinstance(job.get("files"), list) else []
+    if files:
+        lines.append("Files:")
+        lines.extend(f"  {path}" for path in files)
+    lines.extend(["", "Log:"])
+    for entry in logs:
+        if not isinstance(entry, dict):
+            continue
+        lines.append(f"[{entry.get('time') or ''}] {str(entry.get('level') or 'info').upper()} {entry.get('message') or ''}")
+    return "\n".join(lines) + "\n"
 
 
 class CadenceServer(ThreadingHTTPServer):
@@ -137,47 +93,12 @@ class CadenceServer(ThreadingHTTPServer):
         store: ConfigStore,
         web_dir: Path,
         verbose: bool = False,
-        web_config: WebConfig | None = None,
     ) -> None:
         super().__init__(address, handler)
         self.manager = manager
         self.store = store
         self.web_dir = web_dir
         self.verbose = verbose
-        self.web_config = web_config
-        self._rate_lock = threading.Lock()
-        self._rate_events: dict[tuple[str, str], list[float]] = {}
-
-    def allow_action(self, client_key: str, bucket: str) -> bool:
-        config = self.web_config
-        if config is None:
-            return True
-        if bucket == "inspect":
-            limit = config.inspect_rate_limit
-        elif bucket == "thumbnail":
-            limit = config.thumbnail_rate_limit
-        else:
-            limit = config.jobs_rate_limit
-        if limit <= 0:
-            return True
-        window = float(config.rate_window_seconds)
-        now = time.monotonic()
-        key = (client_key, bucket)
-        with self._rate_lock:
-            if len(self._rate_events) > 256:
-                cutoff = now - window
-                self._rate_events = {
-                    existing: [stamp for stamp in stamps if stamp > cutoff]
-                    for existing, stamps in self._rate_events.items()
-                    if any(stamp > cutoff for stamp in stamps)
-                }
-            events = [stamp for stamp in self._rate_events.get(key, []) if stamp > now - window]
-            if len(events) >= limit:
-                self._rate_events[key] = events
-                return False
-            events.append(now)
-            self._rate_events[key] = events
-        return True
 
 
 class CadenceHandler(BaseHTTPRequestHandler):
@@ -191,112 +112,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
         if getattr(self.server, "verbose", False):
             LOGGER.info("%s - %s", self.address_string(), fmt % args)
 
-    def _web_config(self) -> WebConfig | None:
-        return getattr(self.server, "web_config", None)
-
-    def _web_origin(self) -> str | None:
-        config = self._web_config()
-        if config is None:
-            return None
-        origin = self.headers.get("Origin") or ""
-        return origin if origin and config.origin_allowed(origin) else None
-
-    def _rate_key(self) -> str:
-        fly_ip = (self.headers.get("Fly-Client-IP") or "").strip()
-        if fly_ip:
-            return fly_ip
-        forwarded = self.headers.get("X-Forwarded-For") or ""
-        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if parts:
-            return parts[-1]
-        try:
-            return str(self.client_address[0])
-        except Exception:
-            return "unknown"
-
-    def _require_web_client_id(self) -> str:
-        client_id = (self.headers.get("X-Client-Id") or "").strip()
-        if not _CLIENT_ID_PATTERN.fullmatch(client_id):
-            raise AppError(
-                "CLIENT_ID_REQUIRED",
-                "This browser can't start downloads",
-                "The page didn't include a valid browser ID.",
-                "Reload the page and try again.",
-                status=400,
-            )
-        return client_id
-
-    def _rate_limit_error(self) -> AppError:
-        return AppError(
-            "RATE_LIMITED",
-            "Slow down for a moment and try again.",
-            "Too many requests were sent in a short time.",
-            "Wait a moment and try again.",
-            status=429,
-        )
-
-    def _web_snapshot(self, snapshot: dict[str, Any], client_id: str | None) -> dict[str, Any]:
-        copied = copy.deepcopy(snapshot)
-        job = copied.get("job")
-        if not isinstance(job, dict):
-            return copied
-        job.pop("output_dir", None)
-        files = job.get("files")
-        if isinstance(files, list):
-            job["files"] = [Path(str(item)).name for item in files if isinstance(item, str)]
-        job.pop("download", None)
-        job_id = str(job.get("id") or "")
-        payload = self.server.manager.download_payload(job_id, client_id) if job_id else None
-        if payload is not None:
-            job["download"] = {
-                "url": f"/api/jobs/{job_id}/download?token={payload['token']}",
-                "filename": payload["filename"],
-                "kind": payload["kind"],
-                "count": payload["count"],
-            }
-        return copied
-
-    def _send_download(self, path: Path, download_name: str, content_type: str) -> None:
-        try:
-            size = path.stat().st_size
-            handle = path.open("rb")
-        except OSError as exc:
-            raise AppError(
-                "DOWNLOAD_NOT_FOUND",
-                "That download is no longer available",
-                "The file may have expired or been removed.",
-                "Start a new download from the link above.",
-                status=404,
-            ) from exc
-        with handle:
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", _content_disposition(download_name))
-            origin = self._web_origin()
-            if origin is not None:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-            self.end_headers()
-            if self.command == "HEAD":
-                return
-            try:
-                while True:
-                    chunk = handle.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass
-
     def _send_bytes(self, status: int, body: bytes, content_type: str, *, cache: str = "no-store", extra_headers: dict[str, str] | None = None) -> None:
-        headers = dict(extra_headers or {})
-        origin = self._web_origin()
-        if origin is not None:
-            headers.setdefault("Access-Control-Allow-Origin", origin)
-            headers.setdefault("Vary", "Origin")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -304,8 +120,9 @@ class CadenceHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
-        for key, value in headers.items():
-            self.send_header(key, value)
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -371,24 +188,6 @@ class CadenceHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
-        config = self._web_config()
-        if config is None:
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        origin = self.headers.get("Origin") or ""
-        self.send_response(204)
-        self.send_header("Content-Length", "0")
-        if origin and config.origin_allowed(origin):
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Client-Id")
-            self.send_header("Access-Control-Max-Age", "600")
-        self.end_headers()
-
     def do_POST(self) -> None:  # noqa: N802
         try:
             self._route_post()
@@ -405,16 +204,6 @@ class CadenceHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
-        web_config = self._web_config()
-        download_match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/download", path)
-        client_id: str | None = None
-        if (
-            web_config is not None
-            and path.startswith("/api/")
-            and path not in _WEB_CLIENT_EXEMPT_PATHS
-            and not download_match
-        ):
-            client_id = self._require_web_client_id()
 
         if path in ("/", "/index.html"):
             self._serve_static("index.html")
@@ -429,65 +218,29 @@ class CadenceHandler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             health = get_health()
-            payload = {
-                "ok": True,
-                "app": APP_NAME,
-                "version": __version__,
-                **health,
-            }
-            if web_config is None:
-                payload["output_dir"] = self.server.store.get_output_dir()
-            self._send_json(200, payload)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "app": APP_NAME,
+                    "version": __version__,
+                    **health,
+                    "output_dir": self.server.store.get_output_dir(),
+                },
+            )
             return
 
         if path == "/api/settings":
-            if web_config is not None:
-                payload = {
-                    "ok": True,
-                    "app": APP_NAME,
-                    "output_dir": "",
-                    "destination_choice": "ask",
-                    "active_job_ids": self.server.manager.active_job_ids_for(client_id),
-                    "recent": [],
-                    "version": __version__,
-                }
-            else:
-                payload = self.server.manager.settings_payload()
-                payload.update({"ok": True, "app": APP_NAME})
+            payload = self.server.manager.settings_payload()
+            payload.update({"ok": True, "app": APP_NAME})
             self._send_json(200, payload)
             return
 
         if path == "/api/thumbnail":
             values = query.get("url") or []
             image_url = values[0] if values else ""
-            if not _thumbnail_url_allowed(image_url):
-                raise AppError(
-                    "INVALID_THUMBNAIL_URL",
-                    "That thumbnail link isn't supported",
-                    "Ninaman Downloader only loads thumbnails from supported media sites.",
-                    "Reload the link and try again.",
-                    status=400,
-                )
-            if web_config is not None and not self.server.allow_action(self._rate_key(), "thumbnail"):
-                raise self._rate_limit_error()
             data, content_type = fetch_image(image_url)
             self._send_bytes(200, data, content_type, cache="private, max-age=600")
-            return
-
-        if download_match and web_config is not None:
-            job_id = download_match.group(1)
-            token_values = query.get("token") or []
-            token = token_values[0] if token_values else ""
-            target = self.server.manager.prepare_download(job_id, token)
-            if target is None:
-                raise AppError(
-                    "DOWNLOAD_NOT_FOUND",
-                    "That download is no longer available",
-                    "The file may have expired or the link is no longer valid.",
-                    "Start a new download from the link above.",
-                    status=404,
-                )
-            self._send_download(*target)
             return
 
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)", path)
@@ -499,7 +252,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     after = max(0, int(query["after"][0]))
                 except (TypeError, ValueError):
                     after = 0
-            snapshot = self.server.manager.get_job(job_id, after=after, client_id=client_id)
+            snapshot = self.server.manager.get_job(job_id, after=after)
             if snapshot is None:
                 raise AppError(
                     "JOB_NOT_FOUND",
@@ -508,8 +261,6 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     "Start a new download from the link above.",
                     status=404,
                 )
-            if web_config is not None:
-                snapshot = self._web_snapshot(snapshot, client_id)
             self._send_json(200, {"ok": True, **snapshot})
             return
 
@@ -540,14 +291,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
     def _route_post(self) -> None:
         parsed = urlsplit(self.path)
         path = parsed.path
-        web_config = self._web_config()
-        client_id: str | None = None
-        if web_config is not None and path.startswith("/api/"):
-            client_id = self._require_web_client_id()
 
         if path == "/api/inspect":
-            if web_config is not None and not self.server.allow_action(self._rate_key(), "inspect"):
-                raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
             if not isinstance(url, str):
@@ -557,65 +302,73 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs":
-            if web_config is not None and not self.server.allow_action(self._rate_key(), "jobs"):
-                raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
             if not isinstance(url, str):
                 raise AppError("INVALID_URL", "Paste a link first", "There's no link to download yet.", "Inspect a link first, then choose Download.")
-            if web_config is not None:
-                job = self.server.manager.create_job(
-                    url=url,
-                    mode=str(body.get("mode") or "video"),
-                    format=str(body.get("format") or "mp3"),
-                    quality=str(body.get("quality") or "Best"),
-                    client_id=client_id,
-                )
-            else:
-                output_dir = body.get("output_dir")
-                if output_dir is not None and not isinstance(output_dir, str):
-                    raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
-                job = self.server.manager.create_job(
-                    url=url,
-                    mode=str(body.get("mode") or "video"),
-                    format=str(body.get("format") or "mp3"),
-                    quality=str(body.get("quality") or "Best"),
-                    output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
-                )
-            snapshot = self.server.manager.get_job(job["id"], after=0, client_id=client_id)
-            if snapshot is None:
-                snapshot = {"job": job, "logs": [], "next_after": 0}
-            if web_config is not None:
-                snapshot = self._web_snapshot(snapshot, client_id)
-            self._send_json(202, {"ok": True, **snapshot})
+            output_dir = body.get("output_dir")
+            if output_dir is not None and not isinstance(output_dir, str):
+                raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
+            job = self.server.manager.create_job(
+                url=url,
+                mode=str(body.get("mode") or "video"),
+                format=str(body.get("format") or "mp3"),
+                quality=str(body.get("quality") or "Best"),
+                output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
+            )
+            snapshot = self.server.manager.get_job(job["id"], after=0)
+            self._send_json(202, {"ok": True, **(snapshot or {"job": job, "logs": [], "next_after": 0})})
             return
 
         if path == "/api/jobs/batch":
-            if web_config is not None and not self.server.allow_action(self._rate_key(), "jobs"):
-                raise self._rate_limit_error()
             body = self._read_json()
             items = body.get("items")
-            if web_config is not None:
-                jobs = self.server.manager.create_batch_jobs(items, client_id=client_id)
-            else:
-                output_dir = body.get("output_dir")
-                if output_dir is not None and not isinstance(output_dir, str):
-                    raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
-                jobs = self.server.manager.create_batch_jobs(
-                    items,
-                    output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
-                )
-            snapshots = [self.server.manager.get_job(job["id"], after=0, client_id=client_id) for job in jobs]
-            if web_config is not None:
-                snapshots = [self._web_snapshot(snapshot, client_id) for snapshot in snapshots if snapshot is not None]
+            output_dir = body.get("output_dir")
+            if output_dir is not None and not isinstance(output_dir, str):
+                raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
+            jobs = self.server.manager.create_batch_jobs(
+                items,
+                output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
+            )
+            snapshots = [self.server.manager.get_job(job["id"], after=0) for job in jobs]
             self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
+            return
+
+        match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/log", path)
+        if match:
+            self._read_json()
+            job_id = match.group(1)
+            snapshot = self.server.manager.get_job(job_id, after=None)
+            if snapshot is None:
+                raise AppError(
+                    "JOB_NOT_FOUND",
+                    "That download is no longer available",
+                    "Ninaman Downloader doesn't have a record of this job anymore.",
+                    "Start the download again, then save its log.",
+                    status=404,
+                )
+            logs_dir = self.server.store.path.parent / "logs"
+            log_path = logs_dir / f"NinamanDownloader-log-{job_id}.log"
+            try:
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(format_job_log(snapshot), encoding="utf-8")
+            except OSError as exc:
+                raise AppError(
+                    "LOG_SAVE_FAILED",
+                    "Couldn't save the log",
+                    "Ninaman Downloader couldn't write the log file.",
+                    "Check that your profile folder is writable, then try again.",
+                    detail=str(exc),
+                    status=500,
+                ) from exc
+            self._send_json(200, {"ok": True, "path": str(log_path)})
             return
 
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/cancel", path)
         if match:
             self._read_json()
             job_id = match.group(1)
-            job = self.server.manager.cancel_job(job_id, client_id=client_id)
+            job = self.server.manager.cancel_job(job_id)
             if job is None:
                 raise AppError(
                     "JOB_NOT_FOUND",
@@ -624,9 +377,52 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     "Start a new download from the link above.",
                     status=404,
                 )
-            if web_config is not None:
-                job = self._web_snapshot({"job": job}, client_id)["job"]
             self._send_json(200, {"ok": True, "job": job})
+            return
+
+        if path == "/api/settings/reset":
+            self._read_json()
+            self.server.store.reset_settings()
+            payload = self.server.manager.settings_payload()
+            self._send_json(200, {"ok": True, "output_dir": payload["output_dir"], "destination_choice": payload["destination_choice"], "settings": payload})
+            return
+
+        if path == "/api/settings":
+            body = self._read_json()
+            output_dir = body.get("output_dir")
+            if not isinstance(output_dir, str):
+                raise AppError("INVALID_OUTPUT_DIR", "Choose a destination folder", "The destination folder must be a path as text.", "Pick a folder such as Downloads or Music.")
+            choice = body.get("destination_choice")
+            if choice is not None:
+                if not isinstance(choice, str) or choice.strip().lower() not in DESTINATION_CHOICES:
+                    raise AppError("INVALID_DESTINATION_CHOICE", "That folder prompt choice isn't valid", "Choose whether chosen folders are used once or saved as the default.", "Reset the folder prompt and try again.")
+                choice = choice.strip().lower()
+            saved = self.server.manager.set_output_dir(output_dir)
+            if choice is not None:
+                self.server.store.set_destination_choice(choice)
+            payload = self.server.manager.settings_payload()
+            self._send_json(200, {"ok": True, "output_dir": saved, "destination_choice": payload["destination_choice"], "settings": payload})
+            return
+
+        if path == "/api/pick-folder":
+            body = self._read_json()
+            initial = body.get("initial") if isinstance(body.get("initial"), str) else None
+            selected = pick_folder(initial)
+            self._send_json(200, {"ok": True, "cancelled": selected is None, "path": selected})
+            return
+
+        if path == "/api/reveal":
+            body = self._read_json()
+            file_path = body.get("file_path") if isinstance(body.get("file_path"), str) else None
+            folder = body.get("folder") if isinstance(body.get("folder"), str) else None
+            reveal_in_folder(file_path, folder)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/clear-history":
+            self._read_json()
+            self.server.store.clear_recent()
+            self._send_json(200, {"ok": True, "recent": []})
             return
 
         if path.startswith("/api/"):
@@ -644,7 +440,6 @@ def create_server(
     web_dir: Path | None = None,
     verbose: bool = False,
     runner: Any = None,
-    web_config: WebConfig | None = None,
 ) -> CadenceServer:
     store = store or ConfigStore()
     manager = manager or JobManager(store, runner=runner)
@@ -658,7 +453,7 @@ def create_server(
             detail=str(resolved_web_dir),
             status=500,
         )
-    return CadenceServer((host, int(port)), CadenceHandler, manager=manager, store=store, web_dir=resolved_web_dir, verbose=verbose, web_config=web_config)
+    return CadenceServer((host, int(port)), CadenceHandler, manager=manager, store=store, web_dir=resolved_web_dir, verbose=verbose)
 
 
-__all__ = ["CadenceServer", "CadenceHandler", "WebConfig", "create_server", "default_web_dir"]
+__all__ = ["CadenceServer", "CadenceHandler", "create_server", "default_web_dir"]

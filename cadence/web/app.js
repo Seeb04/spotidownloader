@@ -38,11 +38,6 @@
   const PREFS_KEY = "ninaman.prefs.v1";
   const MAX_BATCH_SLOTS = 5;
   const BATCH_POLL_MS = 240;
-  const CONFIG = window.NINAMAN_CONFIG || {};
-  const API_BASE = String(CONFIG.apiBase || "").replace(/\/+$/, "");
-  const CLIENT_KEY = "ninaman.client.v1";
-  const HISTORY_KEY = "ninaman.history.v1";
-  const HISTORY_LIMIT = 12;
 
   // ── State and cached elements ───────────────────────────────────────────
 
@@ -57,7 +52,13 @@
     mode: "video",
     format: "mp3",
     quality: "Best",
-    settings: { active_job_ids: [], recent: [], version: "" },
+    settings: { output_dir: "", destination_choice: "ask", active_job_ids: [], recent: [], version: "" },
+    destinationDirty: false,
+    destinationMode: "default",
+    destinationPrompt: null,
+    destinationSaving: false,
+    settingsResetting: false,
+    headerChanging: false,
     job: null,
     logs: [],
     logSeq: 0,
@@ -68,6 +69,7 @@
     finishedNotified: null,
     downloadSubmitting: false,
     retrying: false,
+    savingDestination: false,
     stageSig: "",
     tracksSig: "",
     logsJobId: null,
@@ -78,6 +80,8 @@
       slots: [],
       jobs: new Map(),
       submitting: false,
+      browseBusy: false,
+      outputDir: "",
       slotSeq: 0
     }
   };
@@ -89,22 +93,25 @@
     "link-alert-close", "preview-card", "preview-empty", "preview-loading", "preview-loading-text", "preview-loaded",
     "preview-cover", "preview-cover-img", "preview-cover-fallback", "preview-monogram", "preview-source-badge",
     "preview-kind-badge", "preview-explicit-badge", "preview-title", "preview-creator", "preview-duration-wrap",
-    "preview-duration", "preview-count-wrap", "preview-count",
+    "preview-duration", "preview-count-wrap", "preview-count", "preview-dest-text",
     "track-preview", "track-preview-summary", "track-preview-list", "mode-control", "mode-audio", "mode-video",
     "mode-note", "format-group", "format-select", "quality-group", "quality-select",
-    "download-btn", "download-btn-label",
+    "destination-input", "destination-error", "browse-btn", "download-btn", "download-btn-label",
     "download-error", "download-error-title", "download-error-message", "download-error-hint",
-    "session-panel", "state-pill", "state-pill-text", "session-empty", "session-body",
+    "header-change-folder", "header-open-folder", "session-panel", "state-pill", "state-pill-text", "session-empty", "session-body",
     "job-source", "job-title", "job-detail", "job-stages", "progress-block", "job-percent",
     "job-message", "job-progress-detail", "progress-track", "progress-fill", "transfer-stats", "stat-bytes",
     "stat-speed", "stat-eta", "job-tracks", "tracks-count", "job-track-list", "job-error", "job-error-title",
     "job-error-message", "job-error-hint", "job-error-detail", "job-error-raw", "job-actions", "cancel-btn",
-    "download-file-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "copy-log-btn", "save-log-btn", "history-empty",
-    "history-list", "clear-history-btn", "toast-region", "sr-status", "sites-dropdown",
+    "open-folder-btn", "retry-btn", "dismiss-btn", "log-details", "log-lines", "copy-log-btn", "save-log-btn", "history-empty",
+    "history-list", "clear-history-btn", "toast-region", "sr-status", "output-folder-path", "sites-dropdown",
     "link-more", "link-plus-btn", "link-more-menu", "batch-start-btn", "batch-panel", "batch-count",
-    "batch-exit-btn", "batch-resume-note", "batch-slots", "batch-add-btn",
+    "batch-browse-btn", "batch-exit-btn", "batch-resume-note", "batch-slots", "batch-add-btn",
     "batch-add-label", "batch-download-btn", "batch-download-btn-label", "batch-error", "batch-error-title",
-    "batch-error-message", "batch-error-hint", "batch-jobs"
+    "batch-error-message", "batch-error-hint", "batch-jobs",
+    "ask-destination-btn", "reset-settings-btn", "destination-prompt", "destination-prompt-title",
+    "destination-once-btn", "destination-default-btn", "destination-remember", "destination-cancel-btn",
+    "destination-tag", "batch-destination-path", "batch-destination-tag"
   ];
 
   function cacheElements() {
@@ -113,6 +120,7 @@
       el[key] = document.getElementById(id);
     }
     el.urlField = document.querySelector(".url-field");
+    el.destinationField = document.querySelector(".destination-field");
   }
 
   // ── Small helpers ───────────────────────────────────────────────────────
@@ -282,58 +290,28 @@
 
   // ── API ──────────────────────────────────────────────────────────────────
 
-  function apiUrl(path) {
-    if (/^https?:\/\//i.test(path)) return path;
-    return `${API_BASE}${path}`;
-  }
-
-  let memoryClientId = "";
-
-  function makeClientId() {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
-    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    let id = "";
-    for (let index = 0; index < 32; index += 1) id += alphabet[Math.floor(Math.random() * alphabet.length)];
-    return id;
-  }
-
-  function getClientId() {
-    if (memoryClientId) return memoryClientId;
-    try {
-      let id = localStorage.getItem(CLIENT_KEY);
-      if (!/^[A-Za-z0-9_-]{8,64}$/.test(id || "")) {
-        id = makeClientId();
-        localStorage.setItem(CLIENT_KEY, id);
-      }
-      memoryClientId = id;
-    } catch (_err) {
-      memoryClientId = makeClientId();
-    }
-    return memoryClientId;
-  }
-
   function payloadFromError(err) {
     if (err && err.payload) return err.payload;
     return {
       code: "UNKNOWN",
       title: "Something went wrong",
       message: "Ninaman Downloader hit an unexpected problem.",
-      hint: "Reload the page and try again."
+      hint: "Restart the app and try again."
     };
   }
 
   function networkErrorPayload() {
     return {
-      code: "SERVER_UNAVAILABLE",
+      code: "LOCAL_SERVER_UNAVAILABLE",
       title: "Ninaman Downloader isn't responding",
-      message: "The download server didn't answer.",
-      hint: "Check your connection and try again."
+      message: "The local server didn't answer.",
+      hint: "Restart Ninaman Downloader and try again."
     };
   }
 
   async function api(path, options) {
     const opts = options || {};
-    const init = { method: opts.method || "GET", headers: { "X-Client-Id": getClientId() } };
+    const init = { method: opts.method || "GET", headers: {} };
     if (opts.signal) init.signal = opts.signal;
     if (opts.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
@@ -341,10 +319,10 @@
     }
     let response;
     try {
-      response = await fetch(apiUrl(path), init);
+      response = await fetch(path, init);
     } catch (err) {
       if (err && err.name === "AbortError") throw err;
-      const failure = new Error("download server unavailable");
+      const failure = new Error("local server unavailable");
       failure.payload = networkErrorPayload();
       throw failure;
     }
@@ -359,7 +337,7 @@
         code: "BAD_RESPONSE",
         title: "Something went wrong",
         message: "Ninaman Downloader returned an unexpected response.",
-        hint: "Reload the page and try again."
+        hint: "Restart the app and try again."
       };
       const failure = new Error(payload.message || "request failed");
       failure.payload = payload;
@@ -423,6 +401,50 @@
     el.downloadError.hidden = true;
   }
 
+  function showDestError(payload) {
+    const parts = [payload.title || "Can't use that folder", payload.message || ""].filter(Boolean);
+    let text = parts.join(" — ");
+    if (payload.hint) text += ` ${payload.hint}`;
+    el.destinationError.textContent = text;
+    el.destinationError.hidden = false;
+    el.destinationField.classList.add("has-error");
+  }
+
+  function hideDestError() {
+    el.destinationError.hidden = true;
+    el.destinationField.classList.remove("has-error");
+  }
+
+  function updatePreviewDestText() {
+    const value = (el.destinationInput.value || "").trim() || state.settings.output_dir || "Choose a folder…";
+    el.previewDestText.textContent = value;
+    el.previewDestText.title = value;
+    const once = state.destinationMode === "once" && value && value !== state.settings.output_dir;
+    el.destinationTag.hidden = !once;
+  }
+
+  function updateOutputFolderPath() {
+    const folder = state.settings.output_dir || "";
+    el.outputFolderPath.textContent = folder || "Not set";
+    el.outputFolderPath.title = folder;
+  }
+
+  function updateDestinationChoiceUi() {
+    const choice = state.settings.destination_choice || "ask";
+    el.askDestinationBtn.hidden = choice === "ask";
+    if (choice === "once") el.askDestinationBtn.title = "New folders are always used for this download only. Click to be asked each time.";
+    else if (choice === "default") el.askDestinationBtn.title = "New folders are always made the default. Click to be asked each time.";
+    else el.askDestinationBtn.title = "";
+  }
+
+  function updateBatchDestinationDisplay() {
+    if (!state.batch.active) return;
+    const folder = state.batch.outputDir || state.settings.output_dir || "";
+    el.batchDestinationPath.textContent = folder || "Not set";
+    el.batchDestinationPath.title = folder;
+    el.batchDestinationTag.hidden = !(folder && folder !== state.settings.output_dir);
+  }
+
   // ── Thumbnail loading ────────────────────────────────────────────────────
 
   function loadThumb(img, fallback, symbolEl, url, label) {
@@ -454,7 +476,7 @@
       img.hidden = true;
       fallback.hidden = false;
     };
-    img.src = apiUrl("/api/thumbnail?url=" + encodeURIComponent(url));
+    img.src = "/api/thumbnail?url=" + encodeURIComponent(url);
   }
 
   // ── Preview rendering ────────────────────────────────────────────────────
@@ -526,6 +548,8 @@
     } else {
       el.previewCountWrap.hidden = true;
     }
+
+    updatePreviewDestText();
 
     const monogram = initialsFromTitle(title);
     const coverUrl = info.thumbnail_url || "";
@@ -772,6 +796,278 @@
     target.focus();
   }
 
+  // ── Destination handling ─────────────────────────────────────────────────
+
+  function applySingleDestination(value, mode) {
+    el.destinationInput.value = value;
+    state.destinationMode = mode;
+    state.destinationDirty = value !== state.settings.output_dir;
+    hideDestError();
+    updatePreviewDestText();
+  }
+
+  function applyBatchDestination(value) {
+    state.batch.outputDir = value;
+    updateBatchDestinationDisplay();
+  }
+
+  function applyDefaultDestination(saved, scope, previousDefault) {
+    if (scope === "batch") {
+      const inputValue = el.destinationInput.value.trim();
+      if (!state.destinationDirty || !inputValue || inputValue === previousDefault) {
+        applySingleDestination(saved, "default");
+      }
+      applyBatchDestination(saved);
+    } else {
+      const followBatch = state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previousDefault);
+      const inputValue = el.destinationInput.value.trim();
+      const keepOneTime = scope === "header" && state.destinationDirty && inputValue;
+      if (keepOneTime) {
+        state.destinationDirty = inputValue !== saved;
+        hideDestError();
+        updatePreviewDestText();
+      } else {
+        applySingleDestination(saved, "default");
+      }
+      if (followBatch) state.batch.outputDir = saved;
+      updateBatchDestinationDisplay();
+    }
+    updateOutputFolderPath();
+  }
+
+  function settingsFromResponse(res, fallbackValue) {
+    const settings = (res && res.settings) || {};
+    const saved = (res && res.output_dir) || settings.output_dir || fallbackValue;
+    state.settings.output_dir = saved;
+    if (res && typeof res.destination_choice === "string") state.settings.destination_choice = res.destination_choice;
+    else if (typeof settings.destination_choice === "string") state.settings.destination_choice = settings.destination_choice;
+    updateDestinationChoiceUi();
+    return saved;
+  }
+
+  function setDestinationPromptBusy(busy) {
+    const disabled = !!busy;
+    el.destinationOnceBtn.disabled = disabled;
+    el.destinationDefaultBtn.disabled = disabled;
+    el.destinationRemember.disabled = disabled;
+    el.destinationCancelBtn.disabled = disabled;
+  }
+
+  function showDestinationPrompt(scope, value) {
+    state.destinationPrompt = { scope, value };
+    const scopeText = scope === "batch" ? "this batch only" : "this download only";
+    el.destinationPromptTitle.textContent = `Use "${value}" for ${scopeText}, or make it the default folder?`;
+    el.destinationOnceBtn.textContent = scope === "batch" ? "This batch only" : "This download only";
+    el.destinationRemember.checked = false;
+    setDestinationPromptBusy(false);
+    el.destinationPrompt.hidden = false;
+  }
+
+  function closeDestinationPrompt() {
+    state.destinationPrompt = null;
+    el.destinationPrompt.hidden = true;
+    el.destinationRemember.checked = false;
+  }
+
+  async function commitDefaultDestination(value, scope, notify) {
+    if (state.savingDestination) return null;
+    const previousDefault = state.settings.output_dir;
+    state.savingDestination = true;
+    try {
+      const res = await api("/api/settings", { method: "POST", body: { output_dir: value } });
+      const saved = settingsFromResponse(res, value);
+      applyDefaultDestination(saved, scope, previousDefault);
+      if (notify) showToast("Default folder updated.", "success", 2600);
+      return saved;
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (scope === "batch" || (scope === "header" && state.batch.active)) {
+        showBatchError(payload);
+        showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
+      } else {
+        showDestError(payload);
+      }
+      return null;
+    } finally {
+      state.savingDestination = false;
+    }
+  }
+
+  async function saveDestinationChoice(choice) {
+    try {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: { output_dir: state.settings.output_dir, destination_choice: choice }
+      });
+      settingsFromResponse(res, state.settings.output_dir);
+      return true;
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+      return false;
+    }
+  }
+
+  async function handleDestinationSelection(value, scope) {
+    const folder = String(value || "").trim();
+    if (!folder) {
+      showDestError({
+        title: "Choose a destination folder",
+        message: "The destination folder is empty.",
+        hint: "Pick a folder such as Downloads or Music, or paste a path."
+      });
+      return false;
+    }
+    hideDestError();
+    if (state.destinationPrompt) closeDestinationPrompt();
+    if (folder === state.settings.output_dir) {
+      if (scope === "batch") applyBatchDestination(folder);
+      else applySingleDestination(folder, "default");
+      return true;
+    }
+    const choice = state.settings.destination_choice || "ask";
+    if (choice === "default") {
+      const saved = await commitDefaultDestination(folder, scope, true);
+      return saved !== null;
+    }
+    if (choice === "once") {
+      if (scope === "batch") applyBatchDestination(folder);
+      else applySingleDestination(folder, "once");
+      return true;
+    }
+    showDestinationPrompt(scope, folder);
+    return "prompt";
+  }
+
+  async function handleDestinationPromptOnce() {
+    if (!state.destinationPrompt || state.destinationSaving) return;
+    if (el.destinationRemember.checked) {
+      state.destinationSaving = true;
+      setDestinationPromptBusy(true);
+      try {
+        const ok = await saveDestinationChoice("once");
+        if (!ok) return;
+      } finally {
+        state.destinationSaving = false;
+        setDestinationPromptBusy(false);
+      }
+    }
+    const prompt = state.destinationPrompt;
+    if (!prompt) return;
+    closeDestinationPrompt();
+    if (prompt.scope === "batch") applyBatchDestination(prompt.value);
+    else applySingleDestination(prompt.value, "once");
+  }
+
+  async function handleDestinationPromptDefault() {
+    const prompt = state.destinationPrompt;
+    if (!prompt || state.destinationSaving) return;
+    const remember = !!el.destinationRemember.checked;
+    const previousDefault = state.settings.output_dir;
+    state.destinationSaving = true;
+    setDestinationPromptBusy(true);
+    try {
+      const body = { output_dir: prompt.value };
+      if (remember) body.destination_choice = "default";
+      const res = await api("/api/settings", { method: "POST", body });
+      const saved = settingsFromResponse(res, prompt.value);
+      closeDestinationPrompt();
+      applyDefaultDestination(saved, prompt.scope, previousDefault);
+      showToast("Default folder updated.", "success", 2600);
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (prompt.scope === "batch") showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+    } finally {
+      state.destinationSaving = false;
+      setDestinationPromptBusy(false);
+    }
+  }
+
+  function handleDestinationPromptCancel() {
+    if (!state.destinationPrompt || state.destinationSaving) return;
+    const scope = state.destinationPrompt.scope;
+    closeDestinationPrompt();
+    if (scope === "batch") el.batchBrowseBtn.focus();
+    else el.destinationInput.focus();
+  }
+
+  async function handleAskDestination() {
+    if (state.destinationSaving || (state.settings.destination_choice || "ask") === "ask") return;
+    state.destinationSaving = true;
+    el.askDestinationBtn.disabled = true;
+    try {
+      const ok = await saveDestinationChoice("ask");
+      if (ok) showToast("Ninaman Downloader will ask each time a folder is chosen.", "info", 3200);
+    } finally {
+      state.destinationSaving = false;
+      el.askDestinationBtn.disabled = false;
+    }
+  }
+
+  async function handleResetSettings() {
+    if (state.settingsResetting || (state.batch.active && batchIsLocked())) return;
+    state.settingsResetting = true;
+    el.resetSettingsBtn.disabled = true;
+    try {
+      const res = await api("/api/settings/reset", { method: "POST", body: {} });
+      closeDestinationPrompt();
+      const payload = res.settings || {};
+      state.settings.output_dir = res.output_dir || payload.output_dir || "";
+      state.settings.destination_choice = res.destination_choice || payload.destination_choice || "ask";
+      if (Array.isArray(payload.recent)) {
+        state.settings.recent = payload.recent;
+        renderHistory(state.settings.recent);
+      }
+      if (Array.isArray(payload.active_job_ids)) state.settings.active_job_ids = payload.active_job_ids;
+      applySingleDestination(state.settings.output_dir, "default");
+      state.destinationDirty = false;
+      hideDownloadError();
+      updateDestinationChoiceUi();
+      updateOutputFolderPath();
+      if (state.batch.active) applyBatchDestination(state.settings.output_dir);
+      showToast("Settings reset to defaults.", "success", 3200);
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (state.batch.active) showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+    } finally {
+      state.settingsResetting = false;
+      el.resetSettingsBtn.disabled = !!(state.batch.active && batchIsLocked());
+    }
+  }
+
+  async function handleBrowse() {
+    if (el.browseBtn.disabled) return;
+    hideDestError();
+    hideDownloadError();
+    const label = el.browseBtn.querySelector(".btn-label");
+    el.browseBtn.disabled = true;
+    el.browseBtn.classList.add("is-busy");
+    if (label) label.textContent = "Choosing…";
+    try {
+      const res = await api("/api/pick-folder", {
+        method: "POST",
+        body: { initial: el.destinationInput.value.trim() || state.settings.output_dir }
+      });
+      if (res.path) {
+        const outcome = await handleDestinationSelection(res.path, "single");
+        if (outcome === "prompt") el.destinationOnceBtn.focus();
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showDestError(payload);
+      showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
+    } finally {
+      el.browseBtn.disabled = false;
+      el.browseBtn.classList.remove("is-busy");
+      if (label) label.textContent = "Browse…";
+    }
+  }
+
   // ── Download flow ────────────────────────────────────────────────────────
 
   function setDownloadSubmitting(busy) {
@@ -786,13 +1082,40 @@
       return;
     }
     hideDownloadError();
+    hideDestError();
     setDownloadSubmitting(true);
     try {
+      const prompt = state.destinationPrompt && state.destinationPrompt.scope === "single" ? state.destinationPrompt : null;
+      if (prompt) {
+        closeDestinationPrompt();
+        applySingleDestination(prompt.value, "once");
+      }
+      const value = el.destinationInput.value.trim();
+      if (!value) {
+        showDestError({
+          title: "Choose a destination folder",
+          message: "The destination folder is empty.",
+          hint: "Pick a folder such as Downloads or Music, or paste a path."
+        });
+        el.destinationInput.focus();
+        return;
+      }
+      if (value !== state.settings.output_dir) {
+        if (state.destinationMode !== "once") {
+          state.destinationMode = "once";
+          state.destinationDirty = true;
+          updatePreviewDestText();
+        }
+      } else {
+        state.destinationMode = "default";
+        state.destinationDirty = false;
+      }
       const body = {
         url: state.info.url,
         mode: state.mode,
         format: state.mode === "audio" ? state.format : "mp4",
-        quality: state.mode === "video" ? state.quality : "Best"
+        quality: state.mode === "video" ? state.quality : "Best",
+        output_dir: el.destinationInput.value.trim() || state.settings.output_dir
       };
       const res = await api("/api/jobs", { method: "POST", body });
       beginJobSnapshot(res);
@@ -803,10 +1126,13 @@
       }
     } catch (err) {
       const payload = payloadFromError(err);
-      if (payload.code === "JOB_ACTIVE" || payload.code === "BATCH_LIMIT" || payload.code === "CLIENT_LIMIT" || payload.code === "RATE_LIMITED") {
+      if (payload.code === "JOB_ACTIVE" || payload.code === "BATCH_LIMIT") {
         showDownloadError(payload);
         showToast(payload.message || "A download is already running.", "info", 5000);
         refreshSettings();
+      } else if (String(payload.code || "").indexOf("OUTPUT") === 0 || String(payload.code || "").indexOf("INVALID_OUTPUT") === 0) {
+        showDestError(payload);
+        el.destinationInput.focus();
       } else {
         showDownloadError(payload);
         if (payload.code === "INVALID_URL") {
@@ -946,7 +1272,6 @@
     if (state.finishedNotified === signature) return;
     state.finishedNotified = signature;
     state.activeJobId = null;
-    recordLocalHistory(job);
     refreshSettings();
     if (job.status === "completed") {
       showToast("Download complete.", "success", 4200);
@@ -1272,6 +1597,8 @@
     const active = isActiveStatus(job.status);
     const failed = job.status === "failed";
     const canceled = job.status === "canceled";
+    const completed = job.status === "completed";
+    const hasFiles = Array.isArray(job.files) && job.files.length > 0;
     let anyVisible = false;
 
     // Cancel
@@ -1285,13 +1612,11 @@
       if (label) label.textContent = canceling ? "Canceling…" : "Cancel download";
     }
 
-    // Download — only after the worker reports a ready file.
-    const download = job.download || null;
-    el.downloadFileBtn.hidden = !download;
-    if (download) {
-      anyVisible = true;
-      el.downloadFileBtn.title = download.filename ? `Download ${download.filename}` : "Download";
-    }
+    // Open folder — keep it out of the way while the download is still running,
+    // so Cancel remains the only primary action during active work.
+    const showFolder = !active && (completed || hasFiles);
+    el.openFolderBtn.hidden = !showFolder;
+    if (showFolder) anyVisible = true;
 
     // Retry / dismiss
     const showRetry = failed || canceled;
@@ -1317,6 +1642,7 @@
       `Job: ${job.title || "Untitled"}`,
       `URL: ${job.url || ""}`,
       `Status: ${job.status || ""}`,
+      `Output folder: ${job.output_dir || ""}`,
     ];
     if (job.error) {
       lines.push(`Error: ${job.error.title || ""}`);
@@ -1368,23 +1694,30 @@
     else showToast("Couldn't copy the log. Use Save to file instead.", "error", 5200);
   }
 
-  function downloadTextFile(text, filename) {
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function saveLogFor(jobId, button) {
+    if (!jobId) return;
+    const original = button ? button.textContent : "";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Saving…";
+    }
+    try {
+      const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/log`, { method: "POST", body: {} });
+      showToast(`Log saved: ${res.path}`, "success", 7000);
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}`, "error", 6500);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = original || "Save to file";
+      }
+    }
   }
 
-  function saveSingleLog() {
+  async function saveSingleLog() {
     if (!state.job) return;
-    const filename = `NinamanDownloader-log-${state.job.id}.log`;
-    downloadTextFile(buildLogText(state.job, state.logs), filename);
-    showToast(`Log saved: ${filename}`, "success", 7000);
+    await saveLogFor(state.job.id, el.saveLogBtn);
   }
 
   async function copyBatchLog(entryId) {
@@ -1395,12 +1728,8 @@
     else showToast("Couldn't copy the log. Use Save to file instead.", "error", 5200);
   }
 
-  function saveBatchLog(entryId) {
-    const entry = state.batch.jobs.get(entryId);
-    if (!entry || !entry.job) return;
-    const filename = `NinamanDownloader-log-${entry.id}.log`;
-    downloadTextFile(buildLogText(entry.job, entry.logs), filename);
-    showToast(`Log saved: ${filename}`, "success", 7000);
+  async function saveBatchLog(entryId, button) {
+    await saveLogFor(entryId, button);
   }
 
   function appendLogEntry(entry) {
@@ -1436,51 +1765,61 @@
 
   // ── Job actions ──────────────────────────────────────────────────────────
 
-  async function triggerDownload(download) {
-    if (!download || !download.url) return;
-    const url = apiUrl(download.url);
-    let probe;
+  async function revealFolder(payload) {
     try {
-      probe = await fetch(url, { method: "HEAD" });
-    } catch (_err) {
-      showToast("Can't reach the download server. Check your connection and try again.", "error", 5200);
-      return;
+      await api("/api/reveal", { method: "POST", body: payload });
+    } catch (err) {
+      const p = payloadFromError(err);
+      showToast(`${p.title}: ${p.message}${p.hint ? " " + p.hint : ""}`, "error", 6500);
     }
-    if (probe.status === 404) {
-      showToast("That download is no longer available. Start a new download from the link above.", "info", 5200);
-      return;
-    }
-    if (!probe.ok) {
-      showToast("The download couldn't start. Try again in a moment.", "error", 5200);
-      return;
-    }
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = download.filename || "NinamanInititated-download";
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
   }
 
-  function downloadCurrentJob() {
-    if (!state.job) return;
-    if (!state.job.download) {
-      showToast("That download is no longer available. Start a new download from the link above.", "info", 5200);
-      return;
-    }
-    triggerDownload(state.job.download);
-  }
-
-  function downloadBatchEntry(entryId) {
-    const entry = state.batch.jobs.get(entryId);
-    const job = entry && entry.job;
+  function revealCurrentJobFolder() {
+    const job = state.job;
     if (!job) return;
-    if (!job.download) {
-      showToast("That download is no longer available. Start a new download from the link above.", "info", 5200);
+    const filePath = Array.isArray(job.files) && job.files.length ? job.files[0] : null;
+    revealFolder({ file_path: filePath, folder: job.output_dir });
+  }
+
+  function revealHeaderFolder() {
+    const folder = state.settings.output_dir || el.destinationInput.value.trim();
+    if (!folder) {
+      showToast("No destination folder is set yet.", "info");
       return;
     }
-    triggerDownload(job.download);
+    revealFolder({ folder });
+  }
+
+  async function handleHeaderChangeFolder() {
+    if (state.headerChanging || el.headerChangeFolder.disabled) return;
+    hideDownloadError();
+    if (state.batch.active) hideBatchError();
+    else hideDestError();
+    state.headerChanging = true;
+    el.headerChangeFolder.disabled = true;
+    el.headerChangeFolder.classList.add("is-busy");
+    const label = el.headerChangeFolder.querySelector(".btn-label");
+    if (label) label.textContent = "Choosing…";
+    try {
+      const res = await api("/api/pick-folder", {
+        method: "POST",
+        body: { initial: state.batch.active ? (state.batch.outputDir || state.settings.output_dir) : state.settings.output_dir }
+      });
+      if (res.path) {
+        if (state.destinationPrompt) closeDestinationPrompt();
+        await commitDefaultDestination(res.path, "header", true);
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      if (state.batch.active) showBatchError(payload);
+      else showDestError(payload);
+      showToast(`${payload.title}: ${payload.hint || payload.message}`, "error", 6500);
+    } finally {
+      state.headerChanging = false;
+      el.headerChangeFolder.disabled = !!(state.batch.active && batchIsLocked());
+      el.headerChangeFolder.classList.remove("is-busy");
+      if (label) label.textContent = "Change folder";
+    }
   }
 
   async function handleCancel() {
@@ -1516,7 +1855,8 @@
         url: job.url,
         mode: job.mode === "audio" ? "audio" : "video",
         format: job.mode === "audio" ? job.format : "mp4",
-        quality: job.mode === "video" ? (job.quality || "Best") : "Best"
+        quality: job.mode === "video" ? (job.quality || "Best") : "Best",
+        output_dir: job.output_dir
       };
       const res = await api("/api/jobs", { method: "POST", body });
       state.retrying = false;
@@ -1549,14 +1889,20 @@
     announce("Download dismissed.", "dismissed:" + Date.now());
   }
 
-  function handleClearHistory() {
+  async function handleClearHistory() {
     if (el.clearHistoryBtn.disabled) return;
     el.clearHistoryBtn.disabled = true;
-    clearLocalHistory();
-    state.settings.recent = [];
-    renderHistory([]);
-    showToast("Recent downloads cleared.", "success", 2600);
-    el.clearHistoryBtn.disabled = false;
+    try {
+      await api("/api/clear-history", { method: "POST", body: {} });
+      state.settings.recent = [];
+      renderHistory([]);
+      showToast("Recent downloads cleared.", "success", 2600);
+    } catch (err) {
+      const p = payloadFromError(err);
+      showToast(`${p.title}: ${p.message}`, "error", 6000);
+    } finally {
+      el.clearHistoryBtn.disabled = false;
+    }
   }
 
   // ── Batch mode: slots and controls ───────────────────────────────────────
@@ -1675,7 +2021,11 @@
     state.batch.jobs.clear();
     state.batch.slots = [];
     state.batch.submitting = false;
+    state.batch.browseBusy = false;
     state.batch.active = true;
+    if (state.destinationPrompt) closeDestinationPrompt();
+    state.batch.outputDir = state.settings.output_dir;
+    updateBatchDestinationDisplay();
     el.batchJobs.replaceChildren();
     el.batchJobs.hidden = true;
     hideBatchError();
@@ -1706,9 +2056,12 @@
     for (const slot of state.batch.slots) cancelSlotInspect(slot);
     stopAllBatchPolling();
     state.batch.active = false;
+    if (state.destinationPrompt) closeDestinationPrompt();
+    state.batch.outputDir = "";
     state.batch.slots = [];
     state.batch.jobs.clear();
     state.batch.submitting = false;
+    state.batch.browseBusy = false;
     el.batchSlots.replaceChildren();
     el.batchJobs.replaceChildren();
     el.batchJobs.hidden = true;
@@ -1792,6 +2145,9 @@
     el.batchAddLabel.textContent = slots.length >= MAX_BATCH_SLOTS ? `${MAX_BATCH_SLOTS} of ${MAX_BATCH_SLOTS}` : "Add link";
     el.batchExitBtn.disabled = locked;
     el.batchExitBtn.title = locked ? "Wait for downloads to finish or cancel them before leaving batch mode." : "";
+    el.batchBrowseBtn.disabled = locked || state.batch.browseBusy;
+    el.resetSettingsBtn.disabled = locked || state.settingsResetting;
+    el.headerChangeFolder.disabled = locked || state.headerChanging;
 
     el.batchDownloadBtn.disabled = locked || anyInspecting || nonEmpty === 0;
     el.batchDownloadBtn.classList.toggle("is-busy", submitting);
@@ -2313,9 +2669,42 @@
     announce(`Link ${index + 1} removed.`, `batch-remove:${removed ? removed.id : slotId}:${Date.now()}`);
   }
 
+  async function handleBatchBrowse() {
+    if (!state.batch.active || state.batch.browseBusy || batchIsLocked()) return;
+    hideBatchError();
+    state.batch.browseBusy = true;
+    const label = el.batchBrowseBtn.querySelector(".btn-label");
+    el.batchBrowseBtn.disabled = true;
+    el.batchBrowseBtn.classList.add("is-busy");
+    if (label) label.textContent = "Choosing…";
+    try {
+      const res = await api("/api/pick-folder", {
+        method: "POST",
+        body: { initial: state.batch.outputDir || state.settings.output_dir }
+      });
+      if (res.path) {
+        const outcome = await handleDestinationSelection(res.path, "batch");
+        if (outcome === "prompt") el.destinationOnceBtn.focus();
+      }
+    } catch (err) {
+      const payload = payloadFromError(err);
+      showToast(`${payload.title}: ${payload.message}${payload.hint ? " " + payload.hint : ""}`, "error", 6500);
+    } finally {
+      state.batch.browseBusy = false;
+      el.batchBrowseBtn.classList.remove("is-busy");
+      if (label) label.textContent = "Change folder";
+      refreshBatchControls();
+    }
+  }
+
   async function handleBatchDownload() {
     if (!state.batch.active || batchIsLocked()) return;
     hideBatchError();
+    const prompt = state.destinationPrompt && state.destinationPrompt.scope === "batch" ? state.destinationPrompt : null;
+    if (prompt) {
+      closeDestinationPrompt();
+      applyBatchDestination(prompt.value);
+    }
     const slots = state.batch.slots;
     const selected = [];
     for (let index = 0; index < slots.length; index += 1) {
@@ -2350,10 +2739,12 @@
       format: slot.mode === "audio" ? validAudioFormat(slot.format) : "mp4",
       quality: slot.mode === "video" ? validQuality(slot.quality) : "Best"
     }));
+    const outputDir = state.batch.outputDir || state.settings.output_dir || "";
+
     state.batch.submitting = true;
     refreshBatchControls();
     try {
-      const res = await api("/api/jobs/batch", { method: "POST", body: { items } });
+      const res = await api("/api/jobs/batch", { method: "POST", body: { items, output_dir: outputDir } });
       stopAllBatchPolling();
       state.batch.jobs.clear();
       el.batchJobs.replaceChildren();
@@ -2584,7 +2975,6 @@
     const signature = `${job.id}:${job.status}`;
     if (entry.finishedNotified === signature) return;
     entry.finishedNotified = signature;
-    recordLocalHistory(job);
     refreshSettings();
     const label = shortTitle(job.title || "");
     if (job.status === "completed") {
@@ -2785,13 +3175,13 @@
     cancelLabel.className = "btn-label";
     cancelLabel.textContent = "Cancel download";
     cancelBtn.appendChild(cancelLabel);
-    const downloadBtn = document.createElement("button");
-    downloadBtn.type = "button";
-    downloadBtn.className = "btn btn-primary";
-    downloadBtn.hidden = true;
-    const downloadText = document.createElement("span");
-    downloadText.textContent = "Download";
-    downloadBtn.append(icon("download"), downloadText);
+    const openFolderBtn = document.createElement("button");
+    openFolderBtn.type = "button";
+    openFolderBtn.className = "btn btn-primary";
+    openFolderBtn.hidden = true;
+    const openFolderText = document.createElement("span");
+    openFolderText.textContent = "Open folder";
+    openFolderBtn.append(icon("folder"), openFolderText);
     const retryBtn = document.createElement("button");
     retryBtn.type = "button";
     retryBtn.className = "btn btn-secondary";
@@ -2806,7 +3196,7 @@
     const dismissText = document.createElement("span");
     dismissText.textContent = "Dismiss";
     dismissBtn.appendChild(dismissText);
-    actions.append(cancelBtn, downloadBtn, retryBtn, dismissBtn);
+    actions.append(cancelBtn, openFolderBtn, retryBtn, dismissBtn);
 
     const logDetails = document.createElement("details");
     logDetails.className = "log batch-job-log";
@@ -2832,11 +3222,11 @@
     root.append(head, stages, progress, tracksDetails, errorBox, actions, logDetails);
 
     cancelBtn.addEventListener("click", () => handleBatchCancel(entry.id));
-    downloadBtn.addEventListener("click", () => downloadBatchEntry(entry.id));
+    openFolderBtn.addEventListener("click", () => revealBatchEntryFolder(entry.id));
     retryBtn.addEventListener("click", () => handleBatchRetry(entry.id));
     dismissBtn.addEventListener("click", () => handleBatchDismiss(entry.id));
     copyLogBtn.addEventListener("click", () => copyBatchLog(entry.id));
-    saveLogBtn.addEventListener("click", () => saveBatchLog(entry.id));
+    saveLogBtn.addEventListener("click", () => saveBatchLog(entry.id, saveLogBtn));
     logDetails.addEventListener("toggle", () => {
       if (logDetails.open) logLines.scrollTop = logLines.scrollHeight;
     });
@@ -2847,7 +3237,7 @@
         root, pill, source, title, detail, stages, percent, message, progressDetail, track, fill,
         stats, statBytes, statSpeed, statEta, tracksDetails, tracksCount, tracksList, errorBox,
         errorTitle, errorMessage, errorHint, errorDetail, errorRaw, actions, cancelBtn, cancelLabel,
-        downloadBtn, retryBtn, retryLabel, dismissBtn, logDetails, logLines
+        openFolderBtn, retryBtn, retryLabel, dismissBtn, logDetails, logLines
       }
     };
   }
@@ -2885,8 +3275,7 @@
       ui.cancelBtn.disabled = true;
       ui.cancelBtn.classList.remove("is-busy");
       ui.cancelLabel.textContent = "Cancel download";
-      ui.downloadBtn.hidden = true;
-      ui.downloadBtn.title = "";
+      ui.openFolderBtn.hidden = true;
       ui.retryBtn.hidden = true;
       ui.retryBtn.disabled = true;
       ui.retryBtn.classList.remove("is-busy");
@@ -2957,6 +3346,7 @@
 
     const failed = job.status === "failed";
     const canceled = job.status === "canceled";
+    const completed = job.status === "completed";
     const hasError = !!(job.error && failed);
     ui.errorBox.hidden = !hasError;
     if (hasError) {
@@ -2968,6 +3358,8 @@
       ui.errorDetail.hidden = !job.error.detail;
     }
 
+    const files = Array.isArray(job.files) ? job.files : [];
+    const showFolder = !active && (completed || files.length > 0);
     ui.actions.hidden = false;
     ui.cancelBtn.hidden = !active;
     if (active) {
@@ -2980,9 +3372,7 @@
       ui.cancelBtn.classList.remove("is-busy");
       ui.cancelLabel.textContent = "Cancel download";
     }
-    const download = job.download || null;
-    ui.downloadBtn.hidden = !download;
-    ui.downloadBtn.title = download && download.filename ? `Download ${download.filename}` : "Download";
+    ui.openFolderBtn.hidden = !showFolder;
     const showRetry = failed || canceled;
     ui.retryBtn.hidden = !showRetry;
     if (showRetry) {
@@ -3198,6 +3588,14 @@
     }
   }
 
+  function revealBatchEntryFolder(entryId) {
+    const entry = state.batch.jobs.get(entryId);
+    const job = entry && entry.job;
+    if (!job) return;
+    const filePath = Array.isArray(job.files) && job.files.length ? job.files[0] : null;
+    revealFolder({ file_path: filePath, folder: job.output_dir });
+  }
+
   async function handleBatchRetry(entryId) {
     const old = state.batch.jobs.get(entryId);
     if (!old || !old.job || old.retrying || isActiveStatus(old.job.status)) return;
@@ -3210,7 +3608,8 @@
         url: oldJob.url,
         mode: oldJob.mode === "audio" ? "audio" : "video",
         format: oldJob.mode === "audio" ? oldJob.format : "mp4",
-        quality: oldJob.mode === "video" ? (oldJob.quality || "Best") : "Best"
+        quality: oldJob.mode === "video" ? (oldJob.quality || "Best") : "Best",
+        output_dir: oldJob.output_dir
       };
       const res = await api("/api/jobs", { method: "POST", body });
       const snapshot = res;
@@ -3265,7 +3664,10 @@
     state.batch.jobs.clear();
     state.batch.slots = [];
     state.batch.submitting = false;
+    state.batch.browseBusy = false;
     state.batch.active = true;
+    state.batch.outputDir = state.settings.output_dir;
+    updateBatchDestinationDisplay();
     el.batchJobs.replaceChildren();
     hideBatchError();
     el.batchResumeNote.hidden = false;
@@ -3288,68 +3690,42 @@
 
   // ── Settings and history ─────────────────────────────────────────────────
 
-  function applySettings(payload) {
+  function applySettings(payload, options) {
+    const opts = options || {};
     const previous = state.settings;
     state.settings = {
+      output_dir: payload.output_dir || previous.output_dir || "",
+      destination_choice: typeof payload.destination_choice === "string" ? payload.destination_choice : (previous.destination_choice || "ask"),
       active_job_ids: Array.isArray(payload.active_job_ids)
         ? payload.active_job_ids
         : (Array.isArray(previous.active_job_ids) ? previous.active_job_ids : []),
-      recent: loadLocalHistory(),
+      recent: Array.isArray(payload.recent) ? payload.recent : previous.recent || [],
       version: payload.version || previous.version || ""
     };
+    const inputFocused = document.activeElement === el.destinationInput;
+    if (opts.forceDestination || (!state.destinationDirty && !inputFocused)) {
+      el.destinationInput.value = state.settings.output_dir;
+      state.destinationDirty = false;
+      state.destinationMode = "default";
+      hideDestError();
+    }
+    if (state.batch.active && (!state.batch.outputDir || state.batch.outputDir === previous.output_dir)) {
+      state.batch.outputDir = state.settings.output_dir;
+    }
+    updateDestinationChoiceUi();
+    updatePreviewDestText();
+    updateOutputFolderPath();
+    updateBatchDestinationDisplay();
     renderHistory(state.settings.recent);
   }
 
   async function refreshSettings() {
     try {
       const res = await api("/api/settings");
-      applySettings(res);
+      applySettings(res, { forceDestination: false });
     } catch (_err) {
       // A transient settings refresh failure shouldn't interrupt the user.
     }
-  }
-
-  function loadLocalHistory() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-      if (!Array.isArray(raw)) return [];
-      return raw.filter((entry) => entry && typeof entry === "object").slice(0, HISTORY_LIMIT);
-    } catch (_err) {
-      return [];
-    }
-  }
-
-  function saveLocalHistory(entries) {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, HISTORY_LIMIT)));
-    } catch (_err) {
-      // Storage can be unavailable in private mode; history simply won't persist.
-    }
-  }
-
-  function clearLocalHistory() {
-    try {
-      localStorage.removeItem(HISTORY_KEY);
-    } catch (_err) {
-      // Ignore storage failures.
-    }
-  }
-
-  function recordLocalHistory(job) {
-    if (!job || !job.id || isActiveStatus(job.status)) return;
-    const keys = [
-      "id", "url", "source", "source_label", "kind", "title", "creator", "thumbnail_url",
-      "mode", "format", "quality", "status", "progress", "files", "error",
-      "created_at", "started_at", "finished_at", "total_items"
-    ];
-    const summary = {};
-    for (const key of keys) summary[key] = job[key] === undefined ? null : job[key];
-    const entries = loadLocalHistory().filter((entry) => entry.id !== job.id);
-    entries.unshift(summary);
-    const trimmed = entries.slice(0, HISTORY_LIMIT);
-    saveLocalHistory(trimmed);
-    state.settings.recent = trimmed;
-    renderHistory(trimmed);
   }
 
   function renderHistory(recent) {
@@ -3410,7 +3786,18 @@
       meta.title = meta.textContent;
       main.append(titleEl, meta);
 
-      li.append(thumb, main);
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "icon-btn history-action";
+      action.title = "Open download folder";
+      action.setAttribute("aria-label", `Open folder for ${title}`);
+      action.appendChild(icon("folder"));
+      action.addEventListener("click", () => {
+        const filePath = Array.isArray(entry.files) && entry.files.length ? entry.files[0] : null;
+        revealFolder({ file_path: filePath, folder: entry.output_dir });
+      });
+
+      li.append(thumb, main, action);
       fragment.appendChild(li);
     }
     el.historyList.appendChild(fragment);
@@ -3452,8 +3839,38 @@
       updateActionCopy();
     });
 
+    el.destinationInput.addEventListener("input", () => {
+      state.destinationDirty = el.destinationInput.value.trim() !== state.settings.output_dir;
+      updatePreviewDestText();
+      hideDestError();
+      hideDownloadError();
+    });
+    el.destinationInput.addEventListener("keydown", async (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const outcome = await handleDestinationSelection(el.destinationInput.value, "single");
+        if (outcome === true) el.destinationInput.blur();
+        else if (outcome === "prompt") el.destinationOnceBtn.focus();
+      } else if (event.key === "Escape") {
+        el.destinationInput.value = state.settings.output_dir;
+        state.destinationMode = "default";
+        state.destinationDirty = false;
+        hideDestError();
+        updatePreviewDestText();
+        el.destinationInput.blur();
+      }
+    });
+    el.browseBtn.addEventListener("click", handleBrowse);
     el.downloadBtn.addEventListener("click", handleDownload);
-    el.downloadFileBtn.addEventListener("click", downloadCurrentJob);
+    el.destinationOnceBtn.addEventListener("click", handleDestinationPromptOnce);
+    el.destinationDefaultBtn.addEventListener("click", handleDestinationPromptDefault);
+    el.destinationCancelBtn.addEventListener("click", handleDestinationPromptCancel);
+    el.askDestinationBtn.addEventListener("click", handleAskDestination);
+    el.resetSettingsBtn.addEventListener("click", handleResetSettings);
+
+    el.headerChangeFolder.addEventListener("click", handleHeaderChangeFolder);
+    el.headerOpenFolder.addEventListener("click", revealHeaderFolder);
+    el.openFolderBtn.addEventListener("click", revealCurrentJobFolder);
     el.cancelBtn.addEventListener("click", handleCancel);
     el.retryBtn.addEventListener("click", handleRetry);
     el.dismissBtn.addEventListener("click", handleDismiss);
@@ -3466,6 +3883,7 @@
     el.batchAddBtn.addEventListener("click", addBatchSlot);
     el.batchExitBtn.addEventListener("click", exitBatchMode);
     el.batchDownloadBtn.addEventListener("click", handleBatchDownload);
+    el.batchBrowseBtn.addEventListener("click", handleBatchBrowse);
 
     el.copyLogBtn.addEventListener("click", copySingleLog);
     el.saveLogBtn.addEventListener("click", saveSingleLog);
@@ -3495,6 +3913,10 @@
         setLinkMenuOpen(false);
         el.linkPlusBtn.focus();
       }
+      if (!el.destinationPrompt.hidden) {
+        handleDestinationPromptCancel();
+        return;
+      }
       if (!el.linkAlert.hidden && el.linkForm.hidden === false) hideLinkAlert();
     });
   }
@@ -3504,7 +3926,7 @@
   async function loadInitial() {
     try {
       const settingsPayload = await api("/api/settings");
-      applySettings(settingsPayload);
+      applySettings(settingsPayload, { forceDestination: true });
       const activeIds = Array.isArray(settingsPayload.active_job_ids)
         ? settingsPayload.active_job_ids.filter((id) => typeof id === "string" && id)
         : [];
@@ -3517,8 +3939,8 @@
       const payload = payloadFromError(err);
       showLinkAlert({
         title: payload.title || "Ninaman Downloader isn't responding",
-        message: payload.message || "The download server didn't answer.",
-        hint: payload.hint || "Check your connection and try again."
+        message: payload.message || "The local server didn't answer.",
+        hint: payload.hint || "Restart Ninaman Downloader and try again."
       });
     }
   }

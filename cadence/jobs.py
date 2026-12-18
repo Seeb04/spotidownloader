@@ -3,16 +3,10 @@
 from __future__ import annotations
 
 import copy
-import hmac
-import os
-import secrets
-import shutil
 import tempfile
 import threading
-import time
 import traceback
 import uuid
-import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,35 +35,6 @@ MAX_BATCH_ITEMS = 5
 
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
-
-
-def _safe_download_name(value: str, fallback: str) -> str:
-    cleaned_chars = []
-    for ch in str(value or ""):
-        if ch in '\\/:*?"<>|' or ord(ch) < 32 or ord(ch) == 127:
-            cleaned_chars.append("_")
-        else:
-            cleaned_chars.append(ch)
-    cleaned = " ".join("".join(cleaned_chars).split()).strip(" .")
-    if not cleaned:
-        cleaned = fallback
-    return cleaned[:140]
-
-
-def _unique_archive_name(name: str, used: set[str]) -> str:
-    candidate = name
-    if candidate in used:
-        base, dot, suffix = name.rpartition(".")
-        if not dot or not base:
-            base, suffix = name, ""
-        index = 2
-        while True:
-            candidate = f"{base} ({index}){'.' + suffix if suffix else ''}"
-            if candidate not in used:
-                break
-            index += 1
-    used.add(candidate)
-    return candidate
 
 
 def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
@@ -170,15 +135,7 @@ class JobContext:
 
 
 class JobManager:
-    def __init__(
-        self,
-        store: ConfigStore,
-        runner: Callable[[JobContext, dict[str, Any]], Any] | None = None,
-        *,
-        job_output_root: Path | None = None,
-        job_ttl_seconds: int | None = None,
-        max_active_per_client: int | None = None,
-    ) -> None:
+    def __init__(self, store: ConfigStore, runner: Callable[[JobContext, dict[str, Any]], Any] | None = None) -> None:
         self.store = store
         self._runner = runner or run_job
         self._lock = threading.RLock()
@@ -187,15 +144,6 @@ class JobManager:
         self._log_seq: dict[str, int] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_ids: set[str] = set()
-        self._owners: dict[str, str | None] = {}
-        self._finished_at: dict[str, float] = {}
-        self._download_tokens: dict[str, str] = {}
-        self._downloads_in_progress: set[str] = set()
-        self._job_output_root = job_output_root.resolve() if job_output_root is not None else None
-        self._job_ttl_seconds = job_ttl_seconds
-        self._max_active_per_client = max_active_per_client
-        if self._job_output_root is not None:
-            self._job_output_root.mkdir(parents=True, exist_ok=True)
 
     # ── Settings helpers ────────────────────────────────────────────────────
 
@@ -206,17 +154,6 @@ class JobManager:
     def active_job_ids(self) -> list[str]:
         with self._lock:
             return sorted(self._active_ids)
-
-    def active_job_ids_for(self, client_id: str | None) -> list[str]:
-        with self._lock:
-            if client_id is None:
-                return sorted(self._active_ids)
-            return sorted(job_id for job_id in self._active_ids if self._owners.get(job_id) == client_id)
-
-    def _job_owned_by(self, job_id: str, client_id: str | None) -> bool:
-        if client_id is None:
-            return True
-        return self._owners.get(job_id) == client_id
 
     def settings_payload(self) -> dict[str, Any]:
         with self._lock:
@@ -246,10 +183,7 @@ class JobManager:
                 next_after = logs[-1]["seq"] if logs else after
             return {"job": copied_job, "logs": logs, "next_after": next_after}
 
-    def get_job(self, job_id: str, after: int | None = 0, client_id: str | None = None) -> dict[str, Any] | None:
-        with self._lock:
-            if not self._job_owned_by(job_id, client_id):
-                return None
+    def get_job(self, job_id: str, after: int | None = 0) -> dict[str, Any] | None:
         return self.snapshot(job_id, after=after)
 
     def get_logs(self, job_id: str) -> list[dict[str, Any]] | None:
@@ -313,39 +247,14 @@ class JobManager:
         hint = "Wait for a download to finish or cancel one, then try again."
         return AppError("BATCH_LIMIT", title, message, hint, status=409)
 
-    def _client_capacity_error(self) -> AppError:
-        limit = self._max_active_per_client
-        return AppError(
-            "CLIENT_LIMIT",
-            "Too many downloads at once",
-            f"This browser can run up to {limit} downloads at once.",
-            "Wait for a download to finish or cancel one, then try again.",
-            status=429,
-        )
-
-    def _check_client_capacity_locked(self, client_id: str | None, needed: int = 1) -> None:
-        if client_id is None or self._max_active_per_client is None:
-            return
-        client_active = sum(1 for job_id in self._active_ids if self._owners.get(job_id) == client_id)
-        # A batch is one client action: an idle client may start a full batch
-        # up to the global/batch limit; the per-client cap still blocks extras.
-        if needed > 1 and client_active == 0:
-            return
-        if client_active + needed > self._max_active_per_client:
-            raise self._client_capacity_error()
-
-    def _create_job_locked(self, request: dict[str, Any], out_path: Path | None) -> tuple[dict[str, Any], JobContext, dict[str, Any]]:
+    def _create_job_locked(self, request: dict[str, Any], out_path: Path) -> tuple[dict[str, Any], JobContext, dict[str, Any]]:
         norm = request["url"]
         mode_value = request["mode"]
         fmt_value = request["format"]
         quality_value = request["quality"]
-        job_id = uuid.uuid4().hex[:12]
-        if out_path is None and self._job_output_root is not None:
-            out_path = _prepare_output_dir(str(self._job_output_root / job_id), str(self._job_output_root))
-        if out_path is None:
-            out_path = _prepare_output_dir(None, self.store.get_output_dir())
         inspect_info = peek_inspect_cache(norm)
         seeded = seed_from_inspect(inspect_info, norm, mode_value, fmt_value, quality_value or "Best", str(out_path))
+        job_id = uuid.uuid4().hex[:12]
         created = now_iso()
         stages = seeded["stages"]
         job: dict[str, Any] = {
@@ -385,7 +294,6 @@ class JobManager:
         self._jobs[job_id] = job
         self._logs[job_id] = []
         self._log_seq[job_id] = 0
-        self._download_tokens[job_id] = secrets.token_urlsafe(24)
         cancel_event = threading.Event()
         self._cancel_events[job_id] = cancel_event
         self._active_ids.add(job_id)
@@ -406,29 +314,18 @@ class JobManager:
         thread = threading.Thread(target=self._run_job, args=(job_id, ctx, engine_opts), daemon=True, name=f"cadence-job-{job_id}")
         thread.start()
 
-    def create_job(
-        self,
-        *,
-        url: str,
-        mode: str = "video",
-        format: str = "mp3",
-        quality: str = "Best",
-        output_dir: str | None = None,
-        client_id: str | None = None,
-    ) -> dict[str, Any]:
+    def create_job(self, *, url: str, mode: str = "video", format: str = "mp3", quality: str = "Best", output_dir: str | None = None) -> dict[str, Any]:
         request = self._normalize_job_request(url=url, mode=mode, format=format, quality=quality)
-        out_path = None if self._job_output_root is not None else _prepare_output_dir(output_dir, self.store.get_output_dir())
+        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
         with self._lock:
-            self._check_client_capacity_locked(client_id, 1)
             if len(self._active_ids) >= MAX_ACTIVE_JOBS:
                 raise self._capacity_error(1)
             job, ctx, engine_opts = self._create_job_locked(request, out_path)
-            self._owners[job["id"]] = client_id
             self._prune_locked(keep_id=job["id"])
             self._start_job_thread(job["id"], ctx, engine_opts)
             return copy.deepcopy(job)
 
-    def create_batch_jobs(self, items: Any, output_dir: str | None = None, client_id: str | None = None) -> list[dict[str, Any]]:
+    def create_batch_jobs(self, items: Any, output_dir: str | None = None) -> list[dict[str, Any]]:
         if not isinstance(items, list) or not (1 <= len(items) <= MAX_BATCH_ITEMS):
             raise AppError(
                 "INVALID_BATCH",
@@ -460,31 +357,18 @@ class JobManager:
                 )
             seen[canonical] = index
             requests.append(request)
-        out_path = None if self._job_output_root is not None else _prepare_output_dir(output_dir, self.store.get_output_dir())
+        out_path = _prepare_output_dir(output_dir, self.store.get_output_dir())
         with self._lock:
-            self._check_client_capacity_locked(client_id, len(requests))
             if len(requests) > MAX_ACTIVE_JOBS - len(self._active_ids):
                 raise self._capacity_error(len(requests))
-            prepared = []
-            try:
-                for request in requests:
-                    job, ctx, engine_opts = self._create_job_locked(request, out_path)
-                    self._owners[job["id"]] = client_id
-                    prepared.append((job, ctx, engine_opts))
-            except Exception:
-                for job, _ctx, _opts in prepared:
-                    self._active_ids.discard(job["id"])
-                    self._remove_job_locked(job["id"])
-                raise
+            prepared = [self._create_job_locked(request, out_path) for request in requests]
             self._prune_locked()
             for job, ctx, engine_opts in prepared:
                 self._start_job_thread(job["id"], ctx, engine_opts)
             return [copy.deepcopy(job) for job, _ctx, _opts in prepared]
 
-    def cancel_job(self, job_id: str, client_id: str | None = None) -> dict[str, Any] | None:
+    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
-            if not self._job_owned_by(job_id, client_id):
-                return None
             job = self._jobs.get(job_id)
             if job is None:
                 return None
@@ -533,11 +417,7 @@ class JobManager:
                     )
                 out_dir = job["output_dir"]
                 if len(files) == 1:
-                    detail = truncate(Path(files[0]).name, 54)
-                    if self._job_output_root is None:
-                        detail = f"{detail} · {out_dir}"
-                elif self._job_output_root is not None:
-                    detail = f"{format_count(len(files))} files ready"
+                    detail = f"{truncate(Path(files[0]).name, 54)} · {out_dir}"
                 else:
                     detail = f"{format_count(len(files))} files saved to {out_dir}"
                 job["status"] = "completed"
@@ -567,14 +447,11 @@ class JobManager:
                 job["indeterminate"] = False
                 job["message"] = "Download canceled"
                 already_saved = list(job.get("files") or [])
-                if already_saved:
-                    job["detail"] = (
-                        "Stopped early. Partial files aren't available."
-                        if self._job_output_root is not None
-                        else "Stopped early. Files already finished are still in your folder."
-                    )
-                else:
-                    job["detail"] = "Stopped before anything was saved."
+                job["detail"] = (
+                    "Stopped early. Files already finished are still in your folder."
+                    if already_saved
+                    else "Stopped before anything was saved."
+                )
                 job["finished_at"] = now_iso()
                 job["cancel_requested"] = False
                 job["speed"] = None
@@ -595,7 +472,6 @@ class JobManager:
         finally:
             with self._lock:
                 self._active_ids.discard(job_id)
-                self._finished_at[job_id] = time.time()
 
     def _fail_job(self, job_id: str, payload: dict[str, Any]) -> None:
         with self._lock:
@@ -621,8 +497,6 @@ class JobManager:
             self._record_recent_locked(job)
 
     def _record_recent_locked(self, job: dict[str, Any]) -> None:
-        if self._job_output_root is not None:
-            return
         summary_keys = (
             "id", "url", "source", "source_label", "kind", "title", "creator", "thumbnail_url",
             "mode", "format", "quality", "output_dir", "status", "progress", "files", "error",
@@ -639,216 +513,15 @@ class JobManager:
         removable = [
             job_id
             for job_id, job in self._jobs.items()
-            if job_id not in active
-            and job_id not in self._downloads_in_progress
-            and job_id != keep_id
-            and job.get("status") not in _ACTIVE_STATUSES
+            if job_id not in active and job_id != keep_id and job.get("status") not in _ACTIVE_STATUSES
         ]
         removable.sort(key=lambda job_id: self._jobs[job_id].get("created_at") or "")
         while len(self._jobs) > _MAX_JOBS_IN_MEMORY and removable:
             old = removable.pop(0)
-            self._remove_job_locked(old)
-
-    def _remove_job_locked(self, job_id: str) -> None:
-        job = self._jobs.pop(job_id, None)
-        self._logs.pop(job_id, None)
-        self._log_seq.pop(job_id, None)
-        self._cancel_events.pop(job_id, None)
-        self._owners.pop(job_id, None)
-        self._finished_at.pop(job_id, None)
-        self._download_tokens.pop(job_id, None)
-        if self._job_output_root is not None and job is not None:
-            self._remove_job_dir(job.get("output_dir"))
-
-    def _job_files_locked(self, job: dict[str, Any]) -> list[Path] | None:
-        raw_files = job.get("files") if isinstance(job.get("files"), list) else []
-        if not raw_files:
-            return None
-        try:
-            job_dir = Path(str(job.get("output_dir") or "")).resolve()
-        except OSError:
-            return None
-        if self._job_output_root is not None:
-            root = self._job_output_root.resolve()
-            if job_dir == root or root not in job_dir.parents:
-                return None
-        resolved: list[Path] = []
-        for raw in raw_files:
-            if not isinstance(raw, str) or not raw:
-                return None
-            try:
-                candidate = Path(raw).resolve()
-            except OSError:
-                return None
-            if job_dir not in candidate.parents or not candidate.is_file():
-                return None
-            resolved.append(candidate)
-        return resolved
-
-    def _zip_download_name_locked(self, job: dict[str, Any]) -> str:
-        return f"{_safe_download_name(str(job.get('title') or 'Downloads'), 'Downloads')}.zip"
-
-    def download_payload(self, job_id: str, client_id: str | None) -> dict[str, Any] | None:
-        with self._lock:
-            if not self._job_owned_by(job_id, client_id):
-                return None
-            job = self._jobs.get(job_id)
-            if job is None or job.get("status") != "completed":
-                return None
-            files = self._job_files_locked(job)
-            token = self._download_tokens.get(job_id)
-            if not files or not token:
-                return None
-            if len(files) == 1:
-                kind = "file"
-                filename = _safe_download_name(files[0].name, "NinamanDownloader-file")
-            else:
-                kind = "zip"
-                filename = self._zip_download_name_locked(job)
-            return {"filename": filename, "kind": kind, "count": len(files), "token": token}
-
-    def prepare_download(self, job_id: str, token: str) -> tuple[Path, str, str] | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None or job.get("status") != "completed":
-                return None
-            stored = self._download_tokens.get(job_id)
-            if not stored or not isinstance(token, str) or not hmac.compare_digest(stored, token):
-                return None
-            files = self._job_files_locked(job)
-            if not files:
-                return None
-            if len(files) == 1:
-                return files[0], _safe_download_name(files[0].name, "NinamanDownloader-file"), "application/octet-stream"
-            job_dir = Path(str(job.get("output_dir") or "")).resolve()
-            zip_path = job_dir / "NinamanDownloader.zip"
-            zip_name = self._zip_download_name_locked(job)
-            if zip_path.is_file():
-                return zip_path, zip_name, "application/zip"
-            self._downloads_in_progress.add(job_id)
-        temp = job_dir / f".NinamanDownloader-{uuid.uuid4().hex}.tmp"
-        try:
-            used: set[str] = set()
-            with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
-                for path in files:
-                    archive.write(path, arcname=_unique_archive_name(path.name, used))
-            os.replace(temp, zip_path)
-        except Exception:
-            try:
-                temp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return None
-        finally:
-            with self._lock:
-                self._downloads_in_progress.discard(job_id)
-        return zip_path, zip_name, "application/zip"
-
-    def _remove_job_dir(self, output_dir: Any) -> None:
-        if not output_dir or self._job_output_root is None:
-            return
-        try:
-            root = self._job_output_root.resolve()
-            target = Path(str(output_dir)).resolve()
-            if target != root and root in target.parents and target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-        except OSError:
-            pass
-
-    def cleanup_orphan_job_dirs(self) -> int:
-        if self._job_output_root is None:
-            return 0
-        removed = 0
-        with self._lock:
-            try:
-                children = list(self._job_output_root.iterdir())
-            except OSError:
-                return 0
-            for child in children:
-                if child.name in self._jobs or child.is_symlink() or not child.is_dir():
-                    continue
-                try:
-                    root = self._job_output_root.resolve()
-                    target = child.resolve()
-                    if target != root and root in target.parents and target.exists():
-                        shutil.rmtree(target, ignore_errors=True)
-                        removed += 1
-                except OSError:
-                    pass
-        return removed
-
-    def cleanup_expired(self, now: float | None = None) -> int:
-        if self._job_output_root is None or self._job_ttl_seconds is None:
-            return 0
-        current = time.time() if now is None else float(now)
-        removed = 0
-        with self._lock:
-            expired = [
-                job_id
-                for job_id in list(self._jobs)
-                if job_id not in self._active_ids
-                and job_id not in self._downloads_in_progress
-                and job_id in self._finished_at
-                and current - self._finished_at[job_id] >= self._job_ttl_seconds
-            ]
-            for job_id in expired:
-                self._remove_job_locked(job_id)
-                removed += 1
-        return removed
-
-    def _job_storage_bytes(self, job: dict[str, Any]) -> int:
-        if self._job_output_root is None:
-            return 0
-        try:
-            root = self._job_output_root.resolve()
-            target = Path(str(job.get("output_dir") or "")).resolve()
-        except OSError:
-            return 0
-        if target == root or root not in target.parents or not target.exists():
-            return 0
-        total = 0
-        try:
-            for path in target.rglob("*"):
-                if path.is_file():
-                    try:
-                        total += path.stat().st_size
-                    except OSError:
-                        pass
-        except OSError:
-            return total
-        return total
-
-    def enforce_storage_limit(self, max_bytes: int) -> int:
-        if self._job_output_root is None:
-            return 0
-        limit = max(0, int(max_bytes))
-        removed = 0
-        with self._lock:
-            total = sum(self._job_storage_bytes(job) for job in self._jobs.values())
-            if total <= limit:
-                return 0
-            candidates = [
-                job_id
-                for job_id, job in self._jobs.items()
-                if job_id not in self._active_ids
-                and job_id not in self._downloads_in_progress
-                and job.get("status") not in _ACTIVE_STATUSES
-            ]
-            candidates.sort(
-                key=lambda job_id: (
-                    self._finished_at.get(job_id, 0.0),
-                    str(self._jobs[job_id].get("created_at") or ""),
-                    job_id,
-                )
-            )
-            for job_id in candidates:
-                if total <= limit:
-                    break
-                size = self._job_storage_bytes(self._jobs[job_id])
-                self._remove_job_locked(job_id)
-                total = max(0, total - size)
-                removed += 1
-        return removed
+            self._jobs.pop(old, None)
+            self._logs.pop(old, None)
+            self._log_seq.pop(old, None)
+            self._cancel_events.pop(old, None)
 
     # ── Context mutation methods (all called with or without the lock) ────────
 
