@@ -17,11 +17,10 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import APP_NAME, __version__
-from .config import DESTINATION_CHOICES, ConfigStore
+from .config import ConfigStore
 from .downloader import fetch_image, get_health, inspect_link
 from .errors import AppError
 from .jobs import JobManager
-from .system import pick_folder, reveal_in_folder
 
 LOGGER = logging.getLogger("cadence.server")
 
@@ -88,45 +87,6 @@ class WebConfig:
 
 def default_web_dir() -> Path:
     return Path(__file__).resolve().parent / "web"
-
-
-def format_job_log(snapshot: dict[str, Any]) -> str:
-    job = snapshot.get("job") if isinstance(snapshot.get("job"), dict) else {}
-    logs = snapshot.get("logs") if isinstance(snapshot.get("logs"), list) else []
-    mode_line = f"{job.get('mode') or ''} / {job.get('format') or ''}"
-    if job.get("mode") == "video" and job.get("quality"):
-        mode_line += f" / {job.get('quality')}"
-    lines = [
-        "Ninaman Downloader log",
-        f"Job: {job.get('title') or 'Untitled'}",
-        f"URL: {job.get('url') or ''}",
-        f"Source: {job.get('source_label') or ''}",
-        f"Mode: {mode_line}",
-        f"Status: {job.get('status') or ''}",
-        f"Output folder: {job.get('output_dir') or ''}",
-        f"Created: {job.get('created_at') or ''}",
-        f"Started: {job.get('started_at') or ''}",
-        f"Finished: {job.get('finished_at') or ''}",
-    ]
-    error = job.get("error") if isinstance(job.get("error"), dict) else None
-    if error:
-        lines.append(f"Error: {error.get('title') or ''}")
-        if error.get("message"):
-            lines.append(f"Message: {error['message']}")
-        if error.get("hint"):
-            lines.append(f"Hint: {error['hint']}")
-        if error.get("detail"):
-            lines.append(f"Detail: {error['detail']}")
-    files = job.get("files") if isinstance(job.get("files"), list) else []
-    if files:
-        lines.append("Files:")
-        lines.extend(f"  {path}" for path in files)
-    lines.extend(["", "Log:"])
-    for entry in logs:
-        if not isinstance(entry, dict):
-            continue
-        lines.append(f"[{entry.get('time') or ''}] {str(entry.get('level') or 'info').upper()} {entry.get('message') or ''}")
-    return "\n".join(lines) + "\n"
 
 
 class CadenceServer(ThreadingHTTPServer):
@@ -581,36 +541,6 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
             return
 
-        match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/log", path)
-        if web_config is None and match:
-            self._read_json()
-            job_id = match.group(1)
-            snapshot = self.server.manager.get_job(job_id, after=None)
-            if snapshot is None:
-                raise AppError(
-                    "JOB_NOT_FOUND",
-                    "That download is no longer available",
-                    "Ninaman Downloader doesn't have a record of this job anymore.",
-                    "Start the download again, then save its log.",
-                    status=404,
-                )
-            logs_dir = self.server.store.path.parent / "logs"
-            log_path = logs_dir / f"NinamanDownloader-log-{job_id}.log"
-            try:
-                logs_dir.mkdir(parents=True, exist_ok=True)
-                log_path.write_text(format_job_log(snapshot), encoding="utf-8")
-            except OSError as exc:
-                raise AppError(
-                    "LOG_SAVE_FAILED",
-                    "Couldn't save the log",
-                    "Ninaman Downloader couldn't write the log file.",
-                    "Check that your profile folder is writable, then try again.",
-                    detail=str(exc),
-                    status=500,
-                ) from exc
-            self._send_json(200, {"ok": True, "path": str(log_path)})
-            return
-
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/cancel", path)
         if match:
             self._read_json()
@@ -627,51 +557,6 @@ class CadenceHandler(BaseHTTPRequestHandler):
             if web_config is not None:
                 job = self._web_snapshot({"job": job}, client_id)["job"]
             self._send_json(200, {"ok": True, "job": job})
-            return
-
-        if path == "/api/settings/reset" and web_config is None:
-            self._read_json()
-            self.server.store.reset_settings()
-            payload = self.server.manager.settings_payload()
-            self._send_json(200, {"ok": True, "output_dir": payload["output_dir"], "destination_choice": payload["destination_choice"], "settings": payload})
-            return
-
-        if path == "/api/settings" and web_config is None:
-            body = self._read_json()
-            output_dir = body.get("output_dir")
-            if not isinstance(output_dir, str):
-                raise AppError("INVALID_OUTPUT_DIR", "Choose a destination folder", "The destination folder must be a path as text.", "Pick a folder such as Downloads or Music.")
-            choice = body.get("destination_choice")
-            if choice is not None:
-                if not isinstance(choice, str) or choice.strip().lower() not in DESTINATION_CHOICES:
-                    raise AppError("INVALID_DESTINATION_CHOICE", "That folder prompt choice isn't valid", "Choose whether chosen folders are used once or saved as the default.", "Reset the folder prompt and try again.")
-                choice = choice.strip().lower()
-            saved = self.server.manager.set_output_dir(output_dir)
-            if choice is not None:
-                self.server.store.set_destination_choice(choice)
-            payload = self.server.manager.settings_payload()
-            self._send_json(200, {"ok": True, "output_dir": saved, "destination_choice": payload["destination_choice"], "settings": payload})
-            return
-
-        if path == "/api/pick-folder" and web_config is None:
-            body = self._read_json()
-            initial = body.get("initial") if isinstance(body.get("initial"), str) else None
-            selected = pick_folder(initial)
-            self._send_json(200, {"ok": True, "cancelled": selected is None, "path": selected})
-            return
-
-        if path == "/api/reveal" and web_config is None:
-            body = self._read_json()
-            file_path = body.get("file_path") if isinstance(body.get("file_path"), str) else None
-            folder = body.get("folder") if isinstance(body.get("folder"), str) else None
-            reveal_in_folder(file_path, folder)
-            self._send_json(200, {"ok": True})
-            return
-
-        if path == "/api/clear-history" and web_config is None:
-            self._read_json()
-            self.server.store.clear_recent()
-            self._send_json(200, {"ok": True, "recent": []})
             return
 
         if path.startswith("/api/"):

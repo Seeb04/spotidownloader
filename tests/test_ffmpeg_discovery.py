@@ -59,12 +59,12 @@ class FfmpegDiscoveryTests(unittest.TestCase):
         with mock.patch.object(downloader.shutil, "which", return_value=str(system_probe)):
             self.assertEqual(downloader.find_ffprobe(str(ffmpeg)), str(system_probe))
 
-    def test_missing_ffmpeg_hint_points_to_setup_bat(self):
+    def test_missing_ffmpeg_hint_points_to_server_install(self):
         with mock.patch.object(downloader, "find_ffmpeg", return_value=None):
             with self.assertRaises(downloader.AppError) as ctx:
                 downloader._require_ffmpeg()
         self.assertEqual(ctx.exception.code, "FFMPEG_MISSING")
-        self.assertIn("setup.bat", ctx.exception.hint)
+        self.assertIn("server PATH", ctx.exception.hint)
 
     def test_ffprobe_without_argument_finds_local_ffmpeg_sibling(self):
         self._touch(f"project/vendor/ffmpeg/bin/{FFMPEG_NAME}")

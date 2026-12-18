@@ -279,7 +279,7 @@ def _require_ffmpeg() -> str:
             "FFMPEG_MISSING",
             "FFmpeg is missing",
             "Ninaman Downloader needs FFmpeg to convert, merge and finish downloads, but couldn't find it.",
-            "Run setup.bat from the project folder, or reinstall Ninaman Downloader so its bundled FFmpeg is restored.",
+            "Install FFmpeg and ffprobe on the server PATH, or rebuild the worker container so its bundled FFmpeg is restored.",
             status=503,
         )
     return ffmpeg_exe
