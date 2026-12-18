@@ -93,6 +93,74 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual(manager.active_job_ids(), [])
         self.assertEqual(manager.get_logs(job["id"])[-1]["level"], "success")
 
+    def test_web_jobs_use_temp_dirs_and_cleanup_expired(self):
+        active_started = threading.Event()
+        release_active = threading.Event()
+
+        def runner(ctx, opts):
+            slug = opts["url"].rsplit("=", 1)[-1]
+            if slug == "active":
+                active_started.set()
+                while not release_active.is_set():
+                    ctx.check_cancelled()
+                    time.sleep(0.01)
+            if slug == "done-multi":
+                first = Path(opts["output_dir"]) / "One.mp3"
+                second = Path(opts["output_dir"]) / "Two.mp3"
+                first.write_bytes(b"audio")
+                second.write_bytes(b"more")
+                ctx.add_file(str(first))
+                ctx.add_file(str(second))
+                return None
+            path = Path(opts["output_dir"]) / "One.mp3"
+            path.write_bytes(b"audio")
+            ctx.add_file(str(path))
+            return None
+
+        root = self.tmp / "jobs"
+        root.mkdir()
+        manager = JobManager(
+            self.store,
+            runner=runner,
+            job_output_root=root,
+            job_ttl_seconds=30,
+            max_active_per_client=2,
+        )
+
+        job = manager.create_job(
+            url="https://example.com/watch?v=done-one",
+            mode="audio",
+            format="mp3",
+            output_dir=str(self.out),
+            client_id="client-aaaa1111",
+        )
+        self.assertEqual(Path(job["output_dir"]), (root / job["id"]).resolve())
+        self.assertNotEqual(Path(job["output_dir"]), self.out.resolve())
+        final = wait_until(lambda: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(job["id"], 0, client_id="client-aaaa1111")))
+        self.assertIsNotNone(final)
+        self.assertEqual(final["job"]["detail"], "One.mp3")
+        self.assertEqual(self.store.recent(), [])
+        self.assertTrue((root / job["id"] / "One.mp3").exists())
+
+        multi = manager.create_job(url="https://example.com/watch?v=done-multi", mode="audio", format="mp3", client_id="client-aaaa1111")
+        multi_final = wait_until(lambda: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(multi["id"], 0, client_id="client-aaaa1111")))
+        self.assertIsNotNone(multi_final)
+        self.assertEqual(multi_final["job"]["detail"], "2 files ready")
+
+        active = manager.create_job(url="https://example.com/watch?v=active", mode="audio", format="mp3", client_id="client-aaaa1111")
+        self.assertTrue(active_started.wait(2))
+        removed = manager.cleanup_expired(now=time.time() + 31)
+        self.assertEqual(removed, 2)
+        self.assertFalse((root / job["id"]).exists())
+        self.assertFalse((root / multi["id"]).exists())
+        self.assertIsNotNone(manager.get_job(active["id"], 0, client_id="client-aaaa1111"))
+        self.assertTrue((root / active["id"]).exists())
+        release_active.set()
+        active_final = wait_until(lambda: (lambda s: s if s["job"]["status"] == "completed" else None)(manager.get_job(active["id"], 0, client_id="client-aaaa1111")))
+        self.assertIsNotNone(active_final)
+        self.assertEqual(manager.cleanup_expired(now=time.time() + 31), 1)
+        self.assertFalse((root / active["id"]).exists())
+
     def test_failure_produces_friendly_error_and_history(self):
         def runner(ctx, opts):
             ctx.set_stage("downloading", 30, "Downloading audio", "Broken")

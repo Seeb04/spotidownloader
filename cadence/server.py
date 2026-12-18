@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import re
 import traceback
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,38 @@ _ASSET_TYPES = {
     ".ico": "image/x-icon",
     ".html": "text/html; charset=utf-8",
 }
+_CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_WEB_CLIENT_EXEMPT_PATHS = ("/api/health", "/api/thumbnail")
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    allowed_origins: tuple[str, ...]
+    job_root: Path
+    job_ttl_seconds: int = 1800
+    max_active_per_client: int = 2
+
+    def origin_allowed(self, origin: str) -> bool:
+        if not origin:
+            return False
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return False
+        if not parsed.scheme or not parsed.netloc:
+            return False
+        normalized = f"{parsed.scheme}://{parsed.netloc}"
+        for raw_pattern in self.allowed_origins:
+            pattern = str(raw_pattern or "").strip().rstrip("/")
+            if not pattern:
+                continue
+            if pattern == normalized:
+                return True
+            if pattern.startswith("https://*."):
+                suffix = pattern[len("https://*") :]
+                if parsed.scheme == "https" and parsed.netloc.endswith(suffix) and len(parsed.netloc) > len(suffix):
+                    return True
+        return False
 
 
 def default_web_dir() -> Path:
@@ -93,12 +126,14 @@ class CadenceServer(ThreadingHTTPServer):
         store: ConfigStore,
         web_dir: Path,
         verbose: bool = False,
+        web_config: WebConfig | None = None,
     ) -> None:
         super().__init__(address, handler)
         self.manager = manager
         self.store = store
         self.web_dir = web_dir
         self.verbose = verbose
+        self.web_config = web_config
 
 
 class CadenceHandler(BaseHTTPRequestHandler):
@@ -112,7 +147,34 @@ class CadenceHandler(BaseHTTPRequestHandler):
         if getattr(self.server, "verbose", False):
             LOGGER.info("%s - %s", self.address_string(), fmt % args)
 
+    def _web_config(self) -> WebConfig | None:
+        return getattr(self.server, "web_config", None)
+
+    def _web_origin(self) -> str | None:
+        config = self._web_config()
+        if config is None:
+            return None
+        origin = self.headers.get("Origin") or ""
+        return origin if origin and config.origin_allowed(origin) else None
+
+    def _require_web_client_id(self) -> str:
+        client_id = (self.headers.get("X-Client-Id") or "").strip()
+        if not _CLIENT_ID_PATTERN.fullmatch(client_id):
+            raise AppError(
+                "CLIENT_ID_REQUIRED",
+                "This browser can't start downloads",
+                "The page didn't include a valid browser ID.",
+                "Reload the page and try again.",
+                status=400,
+            )
+        return client_id
+
     def _send_bytes(self, status: int, body: bytes, content_type: str, *, cache: str = "no-store", extra_headers: dict[str, str] | None = None) -> None:
+        headers = dict(extra_headers or {})
+        origin = self._web_origin()
+        if origin is not None:
+            headers.setdefault("Access-Control-Allow-Origin", origin)
+            headers.setdefault("Vary", "Origin")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -120,9 +182,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
-        if extra_headers:
-            for key, value in extra_headers.items():
-                self.send_header(key, value)
+        for key, value in headers.items():
+            self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -188,6 +249,24 @@ class CadenceHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
 
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        config = self._web_config()
+        if config is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        origin = self.headers.get("Origin") or ""
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        if origin and config.origin_allowed(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Client-Id")
+            self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
+
     def do_POST(self) -> None:  # noqa: N802
         try:
             self._route_post()
@@ -204,6 +283,10 @@ class CadenceHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        web_config = self._web_config()
+        client_id: str | None = None
+        if web_config is not None and path.startswith("/api/") and path not in _WEB_CLIENT_EXEMPT_PATHS:
+            client_id = self._require_web_client_id()
 
         if path in ("/", "/index.html"):
             self._serve_static("index.html")
@@ -218,21 +301,31 @@ class CadenceHandler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             health = get_health()
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "app": APP_NAME,
-                    "version": __version__,
-                    **health,
-                    "output_dir": self.server.store.get_output_dir(),
-                },
-            )
+            payload = {
+                "ok": True,
+                "app": APP_NAME,
+                "version": __version__,
+                **health,
+            }
+            if web_config is None:
+                payload["output_dir"] = self.server.store.get_output_dir()
+            self._send_json(200, payload)
             return
 
         if path == "/api/settings":
-            payload = self.server.manager.settings_payload()
-            payload.update({"ok": True, "app": APP_NAME})
+            if web_config is not None:
+                payload = {
+                    "ok": True,
+                    "app": APP_NAME,
+                    "output_dir": "",
+                    "destination_choice": "ask",
+                    "active_job_ids": self.server.manager.active_job_ids_for(client_id),
+                    "recent": [],
+                    "version": __version__,
+                }
+            else:
+                payload = self.server.manager.settings_payload()
+                payload.update({"ok": True, "app": APP_NAME})
             self._send_json(200, payload)
             return
 
@@ -252,7 +345,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     after = max(0, int(query["after"][0]))
                 except (TypeError, ValueError):
                     after = 0
-            snapshot = self.server.manager.get_job(job_id, after=after)
+            snapshot = self.server.manager.get_job(job_id, after=after, client_id=client_id)
             if snapshot is None:
                 raise AppError(
                     "JOB_NOT_FOUND",
@@ -291,6 +384,10 @@ class CadenceHandler(BaseHTTPRequestHandler):
     def _route_post(self) -> None:
         parsed = urlsplit(self.path)
         path = parsed.path
+        web_config = self._web_config()
+        client_id: str | None = None
+        if web_config is not None and path.startswith("/api/"):
+            client_id = self._require_web_client_id()
 
         if path == "/api/inspect":
             body = self._read_json()
@@ -306,36 +403,48 @@ class CadenceHandler(BaseHTTPRequestHandler):
             url = body.get("url")
             if not isinstance(url, str):
                 raise AppError("INVALID_URL", "Paste a link first", "There's no link to download yet.", "Inspect a link first, then choose Download.")
-            output_dir = body.get("output_dir")
-            if output_dir is not None and not isinstance(output_dir, str):
-                raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
-            job = self.server.manager.create_job(
-                url=url,
-                mode=str(body.get("mode") or "video"),
-                format=str(body.get("format") or "mp3"),
-                quality=str(body.get("quality") or "Best"),
-                output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
-            )
-            snapshot = self.server.manager.get_job(job["id"], after=0)
+            if web_config is not None:
+                job = self.server.manager.create_job(
+                    url=url,
+                    mode=str(body.get("mode") or "video"),
+                    format=str(body.get("format") or "mp3"),
+                    quality=str(body.get("quality") or "Best"),
+                    client_id=client_id,
+                )
+            else:
+                output_dir = body.get("output_dir")
+                if output_dir is not None and not isinstance(output_dir, str):
+                    raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
+                job = self.server.manager.create_job(
+                    url=url,
+                    mode=str(body.get("mode") or "video"),
+                    format=str(body.get("format") or "mp3"),
+                    quality=str(body.get("quality") or "Best"),
+                    output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
+                )
+            snapshot = self.server.manager.get_job(job["id"], after=0, client_id=client_id)
             self._send_json(202, {"ok": True, **(snapshot or {"job": job, "logs": [], "next_after": 0})})
             return
 
         if path == "/api/jobs/batch":
             body = self._read_json()
             items = body.get("items")
-            output_dir = body.get("output_dir")
-            if output_dir is not None and not isinstance(output_dir, str):
-                raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
-            jobs = self.server.manager.create_batch_jobs(
-                items,
-                output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
-            )
-            snapshots = [self.server.manager.get_job(job["id"], after=0) for job in jobs]
+            if web_config is not None:
+                jobs = self.server.manager.create_batch_jobs(items, client_id=client_id)
+            else:
+                output_dir = body.get("output_dir")
+                if output_dir is not None and not isinstance(output_dir, str):
+                    raise AppError("INVALID_OUTPUT_DIR", "That destination isn't valid", "The destination folder must be a path as text.", "Choose a destination folder again.")
+                jobs = self.server.manager.create_batch_jobs(
+                    items,
+                    output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
+                )
+            snapshots = [self.server.manager.get_job(job["id"], after=0, client_id=client_id) for job in jobs]
             self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
             return
 
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/log", path)
-        if match:
+        if web_config is None and match:
             self._read_json()
             job_id = match.group(1)
             snapshot = self.server.manager.get_job(job_id, after=None)
@@ -368,7 +477,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
         if match:
             self._read_json()
             job_id = match.group(1)
-            job = self.server.manager.cancel_job(job_id)
+            job = self.server.manager.cancel_job(job_id, client_id=client_id)
             if job is None:
                 raise AppError(
                     "JOB_NOT_FOUND",
@@ -380,14 +489,14 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "job": job})
             return
 
-        if path == "/api/settings/reset":
+        if path == "/api/settings/reset" and web_config is None:
             self._read_json()
             self.server.store.reset_settings()
             payload = self.server.manager.settings_payload()
             self._send_json(200, {"ok": True, "output_dir": payload["output_dir"], "destination_choice": payload["destination_choice"], "settings": payload})
             return
 
-        if path == "/api/settings":
+        if path == "/api/settings" and web_config is None:
             body = self._read_json()
             output_dir = body.get("output_dir")
             if not isinstance(output_dir, str):
@@ -404,14 +513,14 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "output_dir": saved, "destination_choice": payload["destination_choice"], "settings": payload})
             return
 
-        if path == "/api/pick-folder":
+        if path == "/api/pick-folder" and web_config is None:
             body = self._read_json()
             initial = body.get("initial") if isinstance(body.get("initial"), str) else None
             selected = pick_folder(initial)
             self._send_json(200, {"ok": True, "cancelled": selected is None, "path": selected})
             return
 
-        if path == "/api/reveal":
+        if path == "/api/reveal" and web_config is None:
             body = self._read_json()
             file_path = body.get("file_path") if isinstance(body.get("file_path"), str) else None
             folder = body.get("folder") if isinstance(body.get("folder"), str) else None
@@ -419,7 +528,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
-        if path == "/api/clear-history":
+        if path == "/api/clear-history" and web_config is None:
             self._read_json()
             self.server.store.clear_recent()
             self._send_json(200, {"ok": True, "recent": []})
@@ -440,6 +549,7 @@ def create_server(
     web_dir: Path | None = None,
     verbose: bool = False,
     runner: Any = None,
+    web_config: WebConfig | None = None,
 ) -> CadenceServer:
     store = store or ConfigStore()
     manager = manager or JobManager(store, runner=runner)
@@ -453,7 +563,7 @@ def create_server(
             detail=str(resolved_web_dir),
             status=500,
         )
-    return CadenceServer((host, int(port)), CadenceHandler, manager=manager, store=store, web_dir=resolved_web_dir, verbose=verbose)
+    return CadenceServer((host, int(port)), CadenceHandler, manager=manager, store=store, web_dir=resolved_web_dir, verbose=verbose, web_config=web_config)
 
 
-__all__ = ["CadenceServer", "CadenceHandler", "create_server", "default_web_dir"]
+__all__ = ["CadenceServer", "CadenceHandler", "WebConfig", "create_server", "default_web_dir"]
