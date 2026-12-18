@@ -2,7 +2,7 @@
 ; Built by scripts\build_installer.ps1, which passes /DAppVersion=<version>.
 
 #ifndef AppVersion
-  #define AppVersion "3.0.0"
+  #define AppVersion "1.0.0"
 #endif
 
 #ifdef WithWebView2

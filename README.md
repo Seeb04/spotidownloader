@@ -5,7 +5,7 @@ A local desktop app that downloads audio and video from Spotify, YouTube, SoundC
 ## Download (Windows)
 
 - [Latest release](https://github.com/Seeb04/spotidownloader/releases/latest)
-- [BoingBoingDownloader-Setup-WithWebView2.exe](https://github.com/Seeb04/spotidownloader/releases/latest/download/BoingBoingDownloader-Setup-WithWebView2.exe) (includes the WebView2 runtime)
+- [BoingBoingDownloader V1.exe](https://github.com/Seeb04/spotidownloader/releases/latest/download/BoingBoingDownloader%20V1.exe) (includes the WebView2 runtime)
 
 Works on Windows 10 and 11. The installer includes everything the app needs; install it and open **BoingBoing Downloader** from the Start Menu. macOS and Linux builds aren't published yet.
 

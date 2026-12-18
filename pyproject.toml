@@ -1,6 +1,6 @@
 [project]
 name = "spotidownloader"
-version = "3.0.0"
+version = "1.0.0"
 description = "BoingBoing Downloader — a local music and video downloader with live stage progress."
 readme = "README.md"
 requires-python = ">=3.11"
