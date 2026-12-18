@@ -181,6 +181,72 @@ h1 {
   font-size: 13px;
 }
 
+.download-status {
+  min-height: 18px;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.download-dialog {
+  width: min(420px, calc(100vw - 48px));
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 24px;
+}
+
+.download-dialog::backdrop {
+  background: rgba(5, 5, 8, 0.72);
+}
+
+.download-dialog h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.download-meta {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.download-note {
+  margin: 0 0 18px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+
+.download-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.download-dialog-actions .download-btn {
+  padding: 11px 22px;
+  font-size: 15px;
+}
+
+.dialog-cancel {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text-soft);
+  border-radius: 10px;
+  padding: 11px 18px;
+  font: inherit;
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.dialog-cancel:hover {
+  background: #202027;
+  color: var(--text);
+}
+
 .carousel {
   position: relative;
   max-width: 980px;

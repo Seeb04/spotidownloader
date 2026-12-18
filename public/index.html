@@ -8,6 +8,7 @@
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
     <script src="carousel.js" defer></script>
+    <script src="download.js" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -31,7 +32,8 @@
           <div class="platform-actions">
             <a
               class="download-btn"
-              href="https://github.com/Seeb04/spotidownloader/releases/latest/download/BoingBoingDownloader%20V1.exe"
+              id="download-btn"
+              href="https://github.com/Seeb04/spotidownloader/releases/latest"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
                 <path
@@ -63,6 +65,7 @@
             </span>
           </div>
           <!-- <p class="fineprint">Windows 10 or 11 · Installer includes WebView2 · Free</p> -->
+          <p class="download-status" id="download-status" role="status" aria-live="polite"></p>
         </div>
       </section>
 
@@ -104,6 +107,25 @@
         </div>
       </section>
     </main>
+
+    <dialog class="download-dialog" id="download-dialog" aria-labelledby="download-dialog-title">
+      <h2 id="download-dialog-title">BoingBoing Downloader V1</h2>
+      <p class="download-meta" id="download-meta">Windows 10 or 11 · Includes WebView2</p>
+      <p class="download-note">
+        The browser starts the download right away. Check your Downloads folder
+        when it finishes.
+      </p>
+      <div class="download-dialog-actions">
+        <a
+          class="download-btn"
+          id="download-confirm"
+          href="https://github.com/Seeb04/spotidownloader/releases/latest"
+        >
+          Download
+        </a>
+        <button type="button" class="dialog-cancel" id="download-cancel">Cancel</button>
+      </div>
+    </dialog>
 
     <footer>
       <span>BoingBoing Downloader</span>
