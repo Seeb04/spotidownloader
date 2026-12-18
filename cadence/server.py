@@ -40,6 +40,40 @@ _ASSET_TYPES = {
 }
 _CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _WEB_CLIENT_EXEMPT_PATHS = ("/api/health", "/api/thumbnail")
+_THUMBNAIL_HOST_SUFFIXES = (
+    "ytimg.com",
+    "ggpht.com",
+    "googleusercontent.com",
+    "scdn.co",
+    "spotifycdn.com",
+    "sndcdn.com",
+    "vimeocdn.com",
+    "bcbits.com",
+    "dmcdn.net",
+    "twimg.com",
+    "cdninstagram.com",
+    "fbcdn.net",
+    "tiktokcdn.com",
+    "tiktokcdn-us.com",
+    "redd.it",
+    "pinimg.com",
+)
+
+
+def _thumbnail_url_allowed(raw: str) -> bool:
+    try:
+        parsed = urlsplit(str(raw or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return False
+    if port not in (None, 80, 443):
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _THUMBNAIL_HOST_SUFFIXES)
 
 
 def _content_disposition(filename: str) -> str:
@@ -59,6 +93,7 @@ class WebConfig:
     max_active_per_client: int = 2
     inspect_rate_limit: int = 30
     jobs_rate_limit: int = 10
+    thumbnail_rate_limit: int = 120
     rate_window_seconds: float = 60.0
     max_stored_bytes: int = 2 * 1024**3
 
@@ -113,17 +148,29 @@ class CadenceServer(ThreadingHTTPServer):
         self._rate_lock = threading.Lock()
         self._rate_events: dict[tuple[str, str], list[float]] = {}
 
-    def allow_action(self, client_id: str, bucket: str) -> bool:
+    def allow_action(self, client_key: str, bucket: str) -> bool:
         config = self.web_config
         if config is None:
             return True
-        limit = config.inspect_rate_limit if bucket == "inspect" else config.jobs_rate_limit
+        if bucket == "inspect":
+            limit = config.inspect_rate_limit
+        elif bucket == "thumbnail":
+            limit = config.thumbnail_rate_limit
+        else:
+            limit = config.jobs_rate_limit
         if limit <= 0:
             return True
         window = float(config.rate_window_seconds)
         now = time.monotonic()
-        key = (client_id, bucket)
+        key = (client_key, bucket)
         with self._rate_lock:
+            if len(self._rate_events) > 256:
+                cutoff = now - window
+                self._rate_events = {
+                    existing: [stamp for stamp in stamps if stamp > cutoff]
+                    for existing, stamps in self._rate_events.items()
+                    if any(stamp > cutoff for stamp in stamps)
+                }
             events = [stamp for stamp in self._rate_events.get(key, []) if stamp > now - window]
             if len(events) >= limit:
                 self._rate_events[key] = events
@@ -153,6 +200,19 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return None
         origin = self.headers.get("Origin") or ""
         return origin if origin and config.origin_allowed(origin) else None
+
+    def _rate_key(self) -> str:
+        fly_ip = (self.headers.get("Fly-Client-IP") or "").strip()
+        if fly_ip:
+            return fly_ip
+        forwarded = self.headers.get("X-Forwarded-For") or ""
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
+        try:
+            return str(self.client_address[0])
+        except Exception:
+            return "unknown"
 
     def _require_web_client_id(self) -> str:
         client_id = (self.headers.get("X-Client-Id") or "").strip()
@@ -400,6 +460,16 @@ class CadenceHandler(BaseHTTPRequestHandler):
         if path == "/api/thumbnail":
             values = query.get("url") or []
             image_url = values[0] if values else ""
+            if not _thumbnail_url_allowed(image_url):
+                raise AppError(
+                    "INVALID_THUMBNAIL_URL",
+                    "That thumbnail link isn't supported",
+                    "Ninaman Downloader only loads thumbnails from supported media sites.",
+                    "Reload the link and try again.",
+                    status=400,
+                )
+            if web_config is not None and not self.server.allow_action(self._rate_key(), "thumbnail"):
+                raise self._rate_limit_error()
             data, content_type = fetch_image(image_url)
             self._send_bytes(200, data, content_type, cache="private, max-age=600")
             return
@@ -476,7 +546,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
             client_id = self._require_web_client_id()
 
         if path == "/api/inspect":
-            if web_config is not None and not self.server.allow_action(client_id or "", "inspect"):
+            if web_config is not None and not self.server.allow_action(self._rate_key(), "inspect"):
                 raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
@@ -487,7 +557,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs":
-            if web_config is not None and not self.server.allow_action(client_id or "", "jobs"):
+            if web_config is not None and not self.server.allow_action(self._rate_key(), "jobs"):
                 raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
@@ -521,7 +591,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs/batch":
-            if web_config is not None and not self.server.allow_action(client_id or "", "jobs"):
+            if web_config is not None and not self.server.allow_action(self._rate_key(), "jobs"):
                 raise self._rate_limit_error()
             body = self._read_json()
             items = body.get("items")

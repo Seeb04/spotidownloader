@@ -133,6 +133,14 @@ class WebApiTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("job stayed active")
 
+    def wait_all_active_empty(self, timeout=4.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.manager.active_job_ids():
+                return
+            time.sleep(0.01)
+        self.fail("jobs stayed active")
+
     def create_and_finish(self, slug, client="client-aaaa1111"):
         status, _headers, _raw, payload = self.request(
             "POST",
@@ -363,6 +371,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(payload["error"]["code"], "BATCH_LIMIT")
         self.release.set()
+        self.wait_all_active_empty()
 
     def test_web_worker_env_config(self):
         defaults = load_web_config({})
@@ -371,6 +380,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(defaults.max_active_per_client, 2)
         self.assertEqual(defaults.inspect_rate_limit, 30)
         self.assertEqual(defaults.jobs_rate_limit, 10)
+        self.assertEqual(defaults.thumbnail_rate_limit, 120)
         self.assertEqual(defaults.rate_window_seconds, 60.0)
         self.assertEqual(defaults.max_stored_bytes, 2 * 1024 * 1024 * 1024)
         custom = load_web_config(
@@ -381,6 +391,7 @@ class WebApiTests(unittest.TestCase):
                 "MAX_ACTIVE_PER_CLIENT": "1",
                 "INSPECT_RATE_LIMIT": "7",
                 "JOBS_RATE_LIMIT": "3",
+                "THUMBNAIL_RATE_LIMIT": "11",
                 "MAX_STORED_BYTES": "1024",
             }
         )
@@ -390,9 +401,10 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(custom.max_active_per_client, 1)
         self.assertEqual(custom.inspect_rate_limit, 7)
         self.assertEqual(custom.jobs_rate_limit, 3)
+        self.assertEqual(custom.thumbnail_rate_limit, 11)
         self.assertEqual(custom.max_stored_bytes, 1024)
 
-    def test_rate_limits_per_client_and_reset_after_window(self):
+    def test_rate_limits_by_ip_and_reset_after_window(self):
         clock = [100.0]
         with mock.patch.object(server_module.time, "monotonic", side_effect=lambda: clock[0]):
             for _ in range(30):
@@ -403,11 +415,21 @@ class WebApiTests(unittest.TestCase):
             self.assertEqual(status, 429)
             self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
             self.assertEqual(payload["error"]["title"], "Slow down for a moment and try again.")
-            # Another client is not affected.
+            # Rotating the client id does not bypass the IP limit.
             status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-other111")
+            self.assertEqual(status, 429)
+            self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
+            # A different forwarded client IP is not affected.
+            status, _headers, _raw, payload = self.request(
+                "POST",
+                "/api/inspect",
+                {},
+                client="client-other111",
+                extra_headers={"X-Forwarded-For": "198.51.100.7"},
+            )
             self.assertEqual(status, 400)
             self.assertEqual(payload["error"]["code"], "INVALID_URL")
-            # After the window the original client is allowed again.
+            # After the window the original IP is allowed again.
             clock[0] = 161.0
             status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-inspect1")
             self.assertEqual(status, 400)
@@ -421,6 +443,42 @@ class WebApiTests(unittest.TestCase):
             self.assertEqual(status, 429)
             self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
             self.assertEqual(payload["error"]["title"], "Slow down for a moment and try again.")
+
+    def test_thumbnail_rejects_untrusted_hosts_and_rate_limits(self):
+        for url in ["https://example.com/image.jpg", "http://127.0.0.1:9/secret", "file:///etc/passwd"]:
+            with self.subTest(url=url):
+                status, _headers, _raw, payload = self.request("GET", f"/api/thumbnail?url={quote(url, safe='')}", client=None)
+                self.assertEqual(status, 400)
+                self.assertEqual(payload["error"]["code"], "INVALID_THUMBNAIL_URL")
+
+        allowed = quote("https://i.ytimg.com/vi/demo/hqdefault.jpg", safe="")
+        with mock.patch.object(server_module, "fetch_image", return_value=(b"image", "image/jpeg")):
+            statuses = [
+                self.request("GET", f"/api/thumbnail?url={allowed}", client=None)[0]
+                for _ in range(121)
+            ]
+        self.assertEqual(statuses[:120], [200] * 120)
+        self.assertEqual(statuses[120], 429)
+
+    def test_web_mode_allows_batch_of_three_when_idle(self):
+        items = [
+            {"url": f"https://example.com/watch?v=hold-batch-{index}", "mode": "audio", "format": "mp3"}
+            for index in range(3)
+        ]
+        status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": items}, client="client-batch111")
+        self.assertEqual(status, 202)
+        self.assertEqual(len(payload["jobs"]), 3)
+        # While that batch is active the per-client cap still blocks extra work.
+        status, _headers, _raw, payload = self.request(
+            "POST",
+            "/api/jobs",
+            {"url": "https://example.com/watch?v=hold-extra", "mode": "audio", "format": "mp3"},
+            client="client-batch111",
+        )
+        self.assertEqual(status, 429)
+        self.assertEqual(payload["error"]["code"], "CLIENT_LIMIT")
+        self.release.set()
+        self.wait_all_active_empty()
 
 
 if __name__ == "__main__":

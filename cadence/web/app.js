@@ -1439,11 +1439,19 @@
   async function triggerDownload(download) {
     if (!download || !download.url) return;
     const url = apiUrl(download.url);
+    let probe;
     try {
-      const probe = await fetch(url, { method: "HEAD" });
-      if (!probe.ok) throw new Error("download unavailable");
+      probe = await fetch(url, { method: "HEAD" });
     } catch (_err) {
+      showToast("Can't reach the download server. Check your connection and try again.", "error", 5200);
+      return;
+    }
+    if (probe.status === 404) {
       showToast("That download is no longer available. Start a new download from the link above.", "info", 5200);
+      return;
+    }
+    if (!probe.ok) {
+      showToast("The download couldn't start. Try again in a moment.", "error", 5200);
       return;
     }
     const link = document.createElement("a");

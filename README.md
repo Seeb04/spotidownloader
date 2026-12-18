@@ -21,10 +21,11 @@ Batch mode works as before: use the **+** menu and **Batch download** to add up 
 
 ### Limits
 
-- Up to 2 active jobs per browser client, 5 active jobs globally, and 5 links per batch.
-- 30-minute job/file expiry, cleaned up by the worker.
-- 30 inspections and 10 job/batch starts per client per minute by default; excess requests show a plain "Slow down for a moment and try again." error.
+- Up to 2 active single jobs per browser client, or one batch of up to 5 links when idle; 5 active jobs globally.
+- 30-minute job/file expiry, cleaned up by the worker (orphan folders from a restart are removed at startup).
+- 30 inspections, 10 job/batch starts and 120 thumbnail loads per client IP per minute by default; excess requests show a plain "Slow down for a moment and try again." error.
 - 2 GB default stored-file cap; the oldest finished jobs are evicted first.
+- Thumbnails only load from known media CDN hosts; other preview images fall back to the title monogram.
 
 ## Local development
 
@@ -78,9 +79,10 @@ Deploy, then set the worker's `ALLOWED_ORIGINS` to the Vercel production domain 
 | `JOB_ROOT` | `/tmp/ninaman-web` | Temporary job files, config and cleanup root |
 | `JOB_TTL_SECONDS` | `1800` | Finished job/file retention |
 | `ALLOWED_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | Comma-separated browser origins; `https://*.vercel.app` wildcard supported |
-| `MAX_ACTIVE_PER_CLIENT` | `2` | Concurrent active jobs per browser client |
-| `INSPECT_RATE_LIMIT` | `30` | Inspections per client per minute |
-| `JOBS_RATE_LIMIT` | `10` | Job/batch starts per client per minute |
+| `MAX_ACTIVE_PER_CLIENT` | `2` | Concurrent active single jobs per browser client; one idle batch may fill up to 5 slots |
+| `INSPECT_RATE_LIMIT` | `30` | Inspections per client IP per minute |
+| `JOBS_RATE_LIMIT` | `10` | Job/batch starts per client IP per minute |
+| `THUMBNAIL_RATE_LIMIT` | `120` | Thumbnail loads per client IP per minute |
 | `MAX_STORED_BYTES` | `2147483648` | Stored job-file cap in bytes |
 
 ### Provider note
@@ -96,7 +98,7 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 109 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle/cancellation/concurrency, per-client isolation, browser downloads (single, Unicode names, ZIP), TTL cleanup, storage eviction, rate limits, web worker config, metadata/cover-art embedding, yt-dlp hooks, FFmpeg/QuickJS discovery, static build output and UI/palette/copy contracts. The 7 Playwright end-to-end browser tests run when Playwright is installed (as in the global Python environment) and are skipped otherwise.
+The 115 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle/cancellation/concurrency, per-client isolation, browser downloads (single, Unicode names, ZIP including duplicate names and non-blocking archive creation), TTL/orphan cleanup, storage eviction, IP rate limits, thumbnail host/rate limits, batch rollback and 3-link batches, web worker config, metadata/cover-art embedding, yt-dlp hooks, FFmpeg/QuickJS discovery, static build output and UI/palette/copy contracts. The 7 Playwright end-to-end browser tests run when Playwright is installed (as in the global Python environment) and are skipped otherwise.
 
 Live checks performed against the worker on this machine: health reported `all_ready: true`; YouTube audio MP3 (19 s "Me at the zoo" with tags and cover art), YouTube video MP4 360p, Spotify MP3 ("Money For Nothing - Remastered 1996" with tags and cover art), a YouTube + Spotify batch, and short-TTL expiry/cleanup all passed. The Docker image itself was not built in this environment (Docker was unavailable); build it with `docker build -t ninaman-web-worker .` before the first deployment. Multi-file ZIP delivery and cancel/retry paths are covered by automated tests.
 

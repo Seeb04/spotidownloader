@@ -152,6 +152,8 @@ class WebUiE2ETests(unittest.TestCase):
         return None
 
     def setUp(self):
+        with self.worker._rate_lock:
+            self.worker._rate_events.clear()
         self.context = self.browser.new_context(viewport={"width": 1360, "height": 950}, accept_downloads=True)
         self.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=self.site_origin)
         self.page = self.context.new_page()
@@ -236,15 +238,16 @@ class WebUiE2ETests(unittest.TestCase):
         self.assertEqual(self.page.locator("#history-list .history-item").count(), 0)
         self.assert_no_js_errors()
 
-    def test_batch_two_links_download(self):
+    def test_batch_three_links_download(self):
         self.open_app()
         self.page.click("#link-plus-btn")
         self.page.wait_for_selector("#link-more-menu:not([hidden])")
         self.page.click("#batch-start-btn")
         self.page.wait_for_selector("#batch-panel:not([hidden])")
+        self.page.click("#batch-add-btn")
         slots = self.page.locator(".batch-slot")
-        self.assertEqual(slots.count(), 2)
-        for index, tag in enumerate(["batch1", "batch2"]):
+        self.assertEqual(slots.count(), 3)
+        for index, tag in enumerate(["batch1", "batch2", "batch3"]):
             slot = slots.nth(index)
             slot.locator("input[type=url]").fill(f"https://example.com/watch?v={tag}")
             slot.locator(".slot-inspect-btn").click()
@@ -253,12 +256,12 @@ class WebUiE2ETests(unittest.TestCase):
         )
         self.page.click("#batch-download-btn")
         self.page.wait_for_function(
-            "() => document.querySelectorAll('.batch-job').length === 2 && [...document.querySelectorAll('.batch-job')].every(card => card.dataset.status === 'completed')",
+            "() => document.querySelectorAll('.batch-job').length === 3 && [...document.querySelectorAll('.batch-job')].every(card => card.dataset.status === 'completed')",
             timeout=8000,
         )
         cards = self.page.locator(".batch-job")
         found = {}
-        for index in range(2):
+        for index in range(3):
             with self.page.expect_download(timeout=8000) as info:
                 cards.nth(index).locator(".btn-primary:not([hidden])").click()
             download = info.value
@@ -268,6 +271,7 @@ class WebUiE2ETests(unittest.TestCase):
             {
                 "NinamanInititated - Test Track batch1.mp3": b"audio-batch1",
                 "NinamanInititated - Test Track batch2.mp3": b"audio-batch2",
+                "NinamanInititated - Test Track batch3.mp3": b"audio-batch3",
             },
         )
         self.assertEqual(self.page.locator("#batch-browse-btn, #batch-destination-path").count(), 0)

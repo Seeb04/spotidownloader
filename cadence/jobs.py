@@ -56,6 +56,22 @@ def _safe_download_name(value: str, fallback: str) -> str:
     return cleaned[:140]
 
 
+def _unique_archive_name(name: str, used: set[str]) -> str:
+    candidate = name
+    if candidate in used:
+        base, dot, suffix = name.rpartition(".")
+        if not dot or not base:
+            base, suffix = name, ""
+        index = 2
+        while True:
+            candidate = f"{base} ({index}){'.' + suffix if suffix else ''}"
+            if candidate not in used:
+                break
+            index += 1
+    used.add(candidate)
+    return candidate
+
+
 def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
     candidate = (raw if isinstance(raw, str) and raw.strip() else fallback).strip()
     if not candidate:
@@ -174,6 +190,7 @@ class JobManager:
         self._owners: dict[str, str | None] = {}
         self._finished_at: dict[str, float] = {}
         self._download_tokens: dict[str, str] = {}
+        self._downloads_in_progress: set[str] = set()
         self._job_output_root = job_output_root.resolve() if job_output_root is not None else None
         self._job_ttl_seconds = job_ttl_seconds
         self._max_active_per_client = max_active_per_client
@@ -310,6 +327,10 @@ class JobManager:
         if client_id is None or self._max_active_per_client is None:
             return
         client_active = sum(1 for job_id in self._active_ids if self._owners.get(job_id) == client_id)
+        # A batch is one client action: an idle client may start a full batch
+        # up to the global/batch limit; the per-client cap still blocks extras.
+        if needed > 1 and client_active == 0:
+            return
         if client_active + needed > self._max_active_per_client:
             raise self._client_capacity_error()
 
@@ -445,10 +466,16 @@ class JobManager:
             if len(requests) > MAX_ACTIVE_JOBS - len(self._active_ids):
                 raise self._capacity_error(len(requests))
             prepared = []
-            for request in requests:
-                job, ctx, engine_opts = self._create_job_locked(request, out_path)
-                self._owners[job["id"]] = client_id
-                prepared.append((job, ctx, engine_opts))
+            try:
+                for request in requests:
+                    job, ctx, engine_opts = self._create_job_locked(request, out_path)
+                    self._owners[job["id"]] = client_id
+                    prepared.append((job, ctx, engine_opts))
+            except Exception:
+                for job, _ctx, _opts in prepared:
+                    self._active_ids.discard(job["id"])
+                    self._remove_job_locked(job["id"])
+                raise
             self._prune_locked()
             for job, ctx, engine_opts in prepared:
                 self._start_job_thread(job["id"], ctx, engine_opts)
@@ -542,7 +569,7 @@ class JobManager:
                 already_saved = list(job.get("files") or [])
                 if already_saved:
                     job["detail"] = (
-                        "Stopped early. Files already finished are ready to download."
+                        "Stopped early. Partial files aren't available."
                         if self._job_output_root is not None
                         else "Stopped early. Files already finished are still in your folder."
                     )
@@ -612,7 +639,10 @@ class JobManager:
         removable = [
             job_id
             for job_id, job in self._jobs.items()
-            if job_id not in active and job_id != keep_id and job.get("status") not in _ACTIVE_STATUSES
+            if job_id not in active
+            and job_id not in self._downloads_in_progress
+            and job_id != keep_id
+            and job.get("status") not in _ACTIVE_STATUSES
         ]
         removable.sort(key=lambda job_id: self._jobs[job_id].get("created_at") or "")
         while len(self._jobs) > _MAX_JOBS_IN_MEMORY and removable:
@@ -693,20 +723,26 @@ class JobManager:
             job_dir = Path(str(job.get("output_dir") or "")).resolve()
             zip_path = job_dir / "NinamanDownloader.zip"
             zip_name = self._zip_download_name_locked(job)
-            if not zip_path.is_file():
-                temp = job_dir / ".NinamanDownloader.zip.tmp"
-                try:
-                    with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
-                        for path in files:
-                            archive.write(path, arcname=path.name)
-                    os.replace(temp, zip_path)
-                except Exception:
-                    try:
-                        temp.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    return None
-            return zip_path, zip_name, "application/zip"
+            if zip_path.is_file():
+                return zip_path, zip_name, "application/zip"
+            self._downloads_in_progress.add(job_id)
+        temp = job_dir / f".NinamanDownloader-{uuid.uuid4().hex}.tmp"
+        try:
+            used: set[str] = set()
+            with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+                for path in files:
+                    archive.write(path, arcname=_unique_archive_name(path.name, used))
+            os.replace(temp, zip_path)
+        except Exception:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        finally:
+            with self._lock:
+                self._downloads_in_progress.discard(job_id)
+        return zip_path, zip_name, "application/zip"
 
     def _remove_job_dir(self, output_dir: Any) -> None:
         if not output_dir or self._job_output_root is None:
@@ -719,6 +755,28 @@ class JobManager:
         except OSError:
             pass
 
+    def cleanup_orphan_job_dirs(self) -> int:
+        if self._job_output_root is None:
+            return 0
+        removed = 0
+        with self._lock:
+            try:
+                children = list(self._job_output_root.iterdir())
+            except OSError:
+                return 0
+            for child in children:
+                if child.name in self._jobs or child.is_symlink() or not child.is_dir():
+                    continue
+                try:
+                    root = self._job_output_root.resolve()
+                    target = child.resolve()
+                    if target != root and root in target.parents and target.exists():
+                        shutil.rmtree(target, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
+        return removed
+
     def cleanup_expired(self, now: float | None = None) -> int:
         if self._job_output_root is None or self._job_ttl_seconds is None:
             return 0
@@ -729,6 +787,7 @@ class JobManager:
                 job_id
                 for job_id in list(self._jobs)
                 if job_id not in self._active_ids
+                and job_id not in self._downloads_in_progress
                 and job_id in self._finished_at
                 and current - self._finished_at[job_id] >= self._job_ttl_seconds
             ]
@@ -771,7 +830,9 @@ class JobManager:
             candidates = [
                 job_id
                 for job_id, job in self._jobs.items()
-                if job_id not in self._active_ids and job.get("status") not in _ACTIVE_STATUSES
+                if job_id not in self._active_ids
+                and job_id not in self._downloads_in_progress
+                and job.get("status") not in _ACTIVE_STATUSES
             ]
             candidates.sort(
                 key=lambda job_id: (

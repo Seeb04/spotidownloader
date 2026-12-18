@@ -3,8 +3,11 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
+import cadence.jobs as jobs_module
 from cadence.config import ConfigStore
 from cadence.downloader import _remember_inspect, clear_inspect_cache
 from cadence.errors import AppError, DownloadCancelled
@@ -160,6 +163,142 @@ class JobManagerTests(unittest.TestCase):
         self.assertIsNotNone(active_final)
         self.assertEqual(manager.cleanup_expired(now=time.time() + 31), 1)
         self.assertFalse((root / active["id"]).exists())
+
+    def test_cleanup_orphan_job_dirs_removes_leftovers_only(self):
+        def runner(ctx, opts):
+            path = Path(opts["output_dir"]) / "kept.mp3"
+            path.write_bytes(b"ok")
+            ctx.add_file(str(path))
+            return None
+
+        root = self.tmp / "orphan-jobs"
+        root.mkdir()
+        orphan = root / "orphan123"
+        orphan.mkdir()
+        (orphan / "stale.mp3").write_bytes(b"stale")
+        manager = JobManager(self.store, runner=runner, job_output_root=root, job_ttl_seconds=30)
+        job = manager.create_job(url="https://example.com/watch?v=keep", mode="audio", format="mp3", client_id="client-aaaa1111")
+        final = wait_until(lambda: manager.get_job(job["id"], 0, client_id="client-aaaa1111") if manager.get_job(job["id"], 0, client_id="client-aaaa1111")["job"]["status"] == "completed" else None)
+        self.assertIsNotNone(final)
+        self.assertEqual(manager.cleanup_orphan_job_dirs(), 1)
+        self.assertFalse(orphan.exists())
+        self.assertTrue((root / job["id"]).exists())
+        self.assertIsNotNone(manager.get_job(job["id"], 0, client_id="client-aaaa1111"))
+
+    def test_canceled_web_job_does_not_promise_downloads(self):
+        started = threading.Event()
+
+        def runner(ctx, opts):
+            path = Path(opts["output_dir"]) / "partial.mp3"
+            path.write_bytes(b"partial")
+            ctx.add_file(str(path))
+            started.set()
+            while True:
+                ctx.check_cancelled()
+                time.sleep(0.01)
+
+        root = self.tmp / "cancel-jobs"
+        root.mkdir()
+        manager = JobManager(self.store, runner=runner, job_output_root=root, job_ttl_seconds=30)
+        job = manager.create_job(url="https://example.com/watch?v=partial", mode="audio", format="mp3", client_id="client-aaaa1111")
+        self.assertTrue(started.wait(2))
+        manager.cancel_job(job["id"], client_id="client-aaaa1111")
+        final = wait_until(lambda: manager.get_job(job["id"], 0, client_id="client-aaaa1111") if manager.get_job(job["id"], 0, client_id="client-aaaa1111")["job"]["status"] == "canceled" and not manager.active_job_ids() else None)
+        self.assertIsNotNone(final)
+        self.assertNotIn("ready to download", final["job"]["detail"].lower())
+        self.assertIsNone(manager.download_payload(job["id"], "client-aaaa1111"))
+
+    def test_batch_directory_failure_rolls_back_prepared_jobs(self):
+        def runner(ctx, opts):
+            path = Path(opts["output_dir"]) / "file.mp3"
+            path.write_bytes(b"x")
+            ctx.add_file(str(path))
+            return None
+
+        root = self.tmp / "rollback-jobs"
+        root.mkdir()
+        manager = JobManager(self.store, runner=runner, job_output_root=root, job_ttl_seconds=30)
+        original = jobs_module._prepare_output_dir
+        calls = {"count": 0}
+
+        def fail_second(raw, fallback):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise AppError("OUTPUT_UNAVAILABLE", "Can't use folder", "Disk unavailable", "Try again")
+            return original(raw, fallback)
+
+        items = [{"url": f"https://example.com/watch?v=rb-{index}", "mode": "audio", "format": "mp3"} for index in range(2)]
+        with mock.patch.object(jobs_module, "_prepare_output_dir", side_effect=fail_second):
+            with self.assertRaises(AppError) as ctx:
+                manager.create_batch_jobs(items, client_id="client-aaaa1111")
+        self.assertEqual(ctx.exception.code, "OUTPUT_UNAVAILABLE")
+        self.assertEqual(manager.active_job_ids(), [])
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_prepare_download_unlocks_during_zip_and_dedupes_names(self):
+        def runner(ctx, opts):
+            ctx.set_fields(title="Test Zip")
+            out = Path(opts["output_dir"])
+            (out / "sub1").mkdir()
+            (out / "sub2").mkdir()
+            first = out / "sub1" / "Same.mp3"
+            second = out / "sub2" / "Same.mp3"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            ctx.add_file(str(first))
+            ctx.add_file(str(second))
+            return None
+
+        root = self.tmp / "zip-unlock-jobs"
+        root.mkdir()
+        manager = JobManager(self.store, runner=runner, job_output_root=root, job_ttl_seconds=30)
+        job = manager.create_job(url="https://example.com/watch?v=zip", mode="audio", format="mp3", client_id="client-aaaa1111")
+        final = wait_until(lambda: manager.get_job(job["id"], 0, client_id="client-aaaa1111") if manager.get_job(job["id"], 0, client_id="client-aaaa1111")["job"]["status"] == "completed" and not manager.active_job_ids() else None)
+        self.assertIsNotNone(final)
+        token = manager.download_payload(job["id"], "client-aaaa1111")["token"]
+        original_zip = zipfile.ZipFile
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowZip:
+            def __init__(self, *args, **kwargs):
+                started.set()
+                release.wait(3)
+                self._inner = original_zip(*args, **kwargs)
+
+            def __enter__(self):
+                return self._inner.__enter__()
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+        result = []
+        get_result = []
+        with mock.patch.object(jobs_module.zipfile, "ZipFile", SlowZip):
+            worker = threading.Thread(target=lambda: result.append(manager.prepare_download(job["id"], token)))
+            worker.start()
+            self.assertTrue(started.wait(2))
+            try:
+                getter = threading.Thread(target=lambda: get_result.append(manager.get_job(job["id"], 0, client_id="client-aaaa1111")))
+                getter.start()
+                getter.join(timeout=1.0)
+                self.assertFalse(getter.is_alive(), "snapshot was blocked while building ZIP")
+                self.assertEqual(manager.cleanup_expired(now=time.time() + 100), 0)
+                self.assertTrue((root / job["id"]).exists())
+            finally:
+                release.set()
+                worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertIsNotNone(result[0])
+        self.assertIsNotNone(get_result[0])
+        zip_path, zip_name, content_type = result[0]
+        self.assertEqual(zip_name, "Test Zip.zip")
+        self.assertEqual(content_type, "application/zip")
+        with original_zip(zip_path) as archive:
+            self.assertEqual(sorted(archive.namelist()), ["Same (2).mp3", "Same.mp3"])
+            self.assertEqual(archive.read("Same.mp3"), b"first")
+            self.assertEqual(archive.read("Same (2).mp3"), b"second")
 
     def test_storage_limit_evicts_oldest_finished_jobs_only(self):
         active_started = threading.Event()

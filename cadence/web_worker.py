@@ -43,6 +43,7 @@ def load_web_config(environ: Mapping[str, str]) -> WebConfig:
         max_active_per_client=_positive_int(environ.get("MAX_ACTIVE_PER_CLIENT"), 2, "MAX_ACTIVE_PER_CLIENT"),
         inspect_rate_limit=_positive_int(environ.get("INSPECT_RATE_LIMIT"), 30, "INSPECT_RATE_LIMIT"),
         jobs_rate_limit=_positive_int(environ.get("JOBS_RATE_LIMIT"), 10, "JOBS_RATE_LIMIT"),
+        thumbnail_rate_limit=_positive_int(environ.get("THUMBNAIL_RATE_LIMIT"), 120, "THUMBNAIL_RATE_LIMIT"),
         max_stored_bytes=_positive_int(environ.get("MAX_STORED_BYTES"), 2 * 1024**3, "MAX_STORED_BYTES"),
     )
 
@@ -70,6 +71,9 @@ def main() -> int:
         job_ttl_seconds=config.job_ttl_seconds,
         max_active_per_client=config.max_active_per_client,
     )
+    removed = manager.cleanup_orphan_job_dirs()
+    if removed:
+        LOGGER.info("Removed %s orphaned job directories on startup", removed)
     server = create_server(port, host, store=store, manager=manager, web_config=config)
     interval = min(60.0, max(5.0, config.job_ttl_seconds / 2))
     threading.Thread(
