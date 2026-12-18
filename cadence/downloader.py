@@ -373,6 +373,9 @@ def _inspect_ytdlp(url: str) -> dict[str, Any]:
         "nocolor": True,
         "logger": _SilentYdlLogger(),
     }
+    js_runtime = find_js_runtime()
+    if js_runtime:
+        opts["js_runtimes"] = {"quickjs": {"path": js_runtime}}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)

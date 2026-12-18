@@ -47,6 +47,30 @@ class QuickJsRuntimeTests(unittest.TestCase):
             opts = downloader._build_ytdlp_options(job, None, sys.executable)
         self.assertEqual(opts["js_runtimes"], {"quickjs": {"path": "C:/tools/qjs.exe"}})
 
+    def test_inspect_ytdlp_uses_quickjs_runtime(self):
+        captured = {}
+
+        class FakeYDL:
+            def __init__(self, opts):
+                captured.update(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def extract_info(self, url, download=False):
+                raise RuntimeError("stop")
+
+        fake_yt_dlp = mock.Mock(YoutubeDL=FakeYDL)
+        with mock.patch.object(downloader, "_require_ytdlp", return_value=fake_yt_dlp), \
+             mock.patch.object(downloader, "find_js_runtime", return_value="C:/tools/qjs.exe"), \
+             mock.patch.object(downloader, "classify_exception", return_value={"code": "X", "title": "t", "message": "m"}):
+            with self.assertRaises(downloader.AppError):
+                downloader._inspect_ytdlp("https://www.youtube.com/watch?v=KZzfyiRys7A")
+        self.assertEqual(captured["js_runtimes"], {"quickjs": {"path": "C:/tools/qjs.exe"}})
+
     def test_spotdl_downloader_passes_quickjs_runtime(self):
         captured = {}
 
