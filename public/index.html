@@ -4,9 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>BoingBoing Downloader</title>
-    <meta name="description" content="Download audio and video from Spotify, YouTube and other sites. A local desktop app for Windows." />
+    <meta name="description" content="Download audio and video from Spotify, YouTube and other sites. A local desktop app." />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="styles.css" />
+    <script src="carousel.js" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -27,19 +28,50 @@
         </p>
 
         <div class="actions">
-          <a
-            class="download-btn"
-            href="https://github.com/Seeb04/spotidownloader/releases/latest/download/BoingBoingDownloader-Setup-WithWebView2.exe"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
-              <path
-                fill="currentColor"
-                d="M3 5.6 10.4 4.5v7.1H3V5.6Zm0 12.8 7.4 1.1v-7H3v5.9Zm8.6 1.2L21 21V12.7h-9.4v6.9Zm0-15.2v7.2H21V3l-9.4 1.4Z"
-              />
-            </svg>
-            Download for Windows
-          </a>
+          <div class="platform-actions">
+            <a
+              class="download-btn"
+              href="https://github.com/Seeb04/spotidownloader/releases/latest/download/BoingBoingDownloader-Setup-WithWebView2.exe"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+                <path
+                  fill="currentColor"
+                  d="M3 5.6 10.4 4.5v7.1H3V5.6Zm0 12.8 7.4 1.1v-7H3v5.9Zm8.6 1.2L21 21V12.7h-9.4v6.9Zm0-15.2v7.2H21V3l-9.4 1.4Z"
+                />
+              </svg>
+              Download for Windows
+            </a>
+            <span class="platform-btn" tabindex="0" aria-disabled="true">
+              macOS
+              <span class="platform-tip" role="tooltip">Coming soon</span>
+            </span>
+            <span class="platform-btn" tabindex="0" aria-disabled="true">
+              Linux
+              <span class="platform-tip" role="tooltip">Coming soon</span>
+            </span>
+          </div>
           <p class="fineprint">Windows 10 or 11 · Installer includes WebView2 · Free</p>
+        </div>
+      </section>
+
+      <section class="carousel" data-carousel aria-roledescription="carousel" aria-label="App screenshots">
+        <figure class="carousel-slide is-active">
+          <img src="assets/app-home.jpg" alt="BoingBoing Downloader main window" width="1180" height="800" />
+        </figure>
+        <figure class="carousel-slide">
+          <img src="assets/app-preview.jpg" alt="A YouTube link previewed with format and quality options" width="1180" height="800" />
+        </figure>
+        <figure class="carousel-slide">
+          <img src="assets/app-batch.jpg" alt="Batch mode with multiple links and per-link controls" width="1180" height="800" />
+        </figure>
+
+        <button type="button" class="carousel-arrow prev" aria-label="Previous screenshot">‹</button>
+        <button type="button" class="carousel-arrow next" aria-label="Next screenshot">›</button>
+
+        <div class="carousel-dots" role="group" aria-label="Choose screenshot">
+          <button type="button" class="carousel-dot is-active" aria-label="Screenshot 1" aria-current="true"></button>
+          <button type="button" class="carousel-dot" aria-label="Screenshot 2" aria-current="false"></button>
+          <button type="button" class="carousel-dot" aria-label="Screenshot 3" aria-current="false"></button>
         </div>
       </section>
 
@@ -56,13 +88,6 @@
           <h2>Batch downloads</h2>
           <p>Queue up to five links at once, with live progress and logs.</p>
         </div>
-      </section>
-
-      <section class="note">
-        <p>
-          Windows today. macOS and Linux builds are planned, and the source is
-          on <a href="https://github.com/Seeb04/spotidownloader">GitHub</a>.
-        </p>
       </section>
     </main>
 
