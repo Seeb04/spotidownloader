@@ -7,6 +7,8 @@ import json
 import logging
 import mimetypes
 import re
+import threading
+import time
 import traceback
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +58,10 @@ class WebConfig:
     job_root: Path
     job_ttl_seconds: int = 1800
     max_active_per_client: int = 2
+    inspect_rate_limit: int = 30
+    jobs_rate_limit: int = 10
+    rate_window_seconds: float = 60.0
+    max_stored_bytes: int = 2 * 1024**3
 
     def origin_allowed(self, origin: str) -> bool:
         if not origin:
@@ -144,6 +150,27 @@ class CadenceServer(ThreadingHTTPServer):
         self.web_dir = web_dir
         self.verbose = verbose
         self.web_config = web_config
+        self._rate_lock = threading.Lock()
+        self._rate_events: dict[tuple[str, str], list[float]] = {}
+
+    def allow_action(self, client_id: str, bucket: str) -> bool:
+        config = self.web_config
+        if config is None:
+            return True
+        limit = config.inspect_rate_limit if bucket == "inspect" else config.jobs_rate_limit
+        if limit <= 0:
+            return True
+        window = float(config.rate_window_seconds)
+        now = time.monotonic()
+        key = (client_id, bucket)
+        with self._rate_lock:
+            events = [stamp for stamp in self._rate_events.get(key, []) if stamp > now - window]
+            if len(events) >= limit:
+                self._rate_events[key] = events
+                return False
+            events.append(now)
+            self._rate_events[key] = events
+        return True
 
 
 class CadenceHandler(BaseHTTPRequestHandler):
@@ -178,6 +205,15 @@ class CadenceHandler(BaseHTTPRequestHandler):
                 status=400,
             )
         return client_id
+
+    def _rate_limit_error(self) -> AppError:
+        return AppError(
+            "RATE_LIMITED",
+            "Slow down for a moment and try again.",
+            "Too many requests were sent in a short time.",
+            "Wait a moment and try again.",
+            status=429,
+        )
 
     def _web_snapshot(self, snapshot: dict[str, Any], client_id: str | None) -> dict[str, Any]:
         copied = copy.deepcopy(snapshot)
@@ -480,6 +516,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
             client_id = self._require_web_client_id()
 
         if path == "/api/inspect":
+            if web_config is not None and not self.server.allow_action(client_id or "", "inspect"):
+                raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
             if not isinstance(url, str):
@@ -489,6 +527,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs":
+            if web_config is not None and not self.server.allow_action(client_id or "", "jobs"):
+                raise self._rate_limit_error()
             body = self._read_json()
             url = body.get("url")
             if not isinstance(url, str):
@@ -521,6 +561,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/jobs/batch":
+            if web_config is not None and not self.server.allow_action(client_id or "", "jobs"):
+                raise self._rate_limit_error()
             body = self._read_json()
             items = body.get("items")
             if web_config is not None:

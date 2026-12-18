@@ -8,7 +8,10 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote
+
+import cadence.server as server_module
 
 from cadence.config import ConfigStore
 from cadence.downloader import clear_inspect_cache
@@ -366,18 +369,58 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(defaults.allowed_origins, ("http://127.0.0.1:3000", "http://localhost:3000"))
         self.assertEqual(defaults.job_ttl_seconds, 1800)
         self.assertEqual(defaults.max_active_per_client, 2)
+        self.assertEqual(defaults.inspect_rate_limit, 30)
+        self.assertEqual(defaults.jobs_rate_limit, 10)
+        self.assertEqual(defaults.rate_window_seconds, 60.0)
+        self.assertEqual(defaults.max_stored_bytes, 2 * 1024 * 1024 * 1024)
         custom = load_web_config(
             {
                 "ALLOWED_ORIGINS": "https://ninaman.vercel.app, https://*.vercel.app",
                 "JOB_ROOT": str(self.tmp / "custom-root"),
                 "JOB_TTL_SECONDS": "600",
                 "MAX_ACTIVE_PER_CLIENT": "1",
+                "INSPECT_RATE_LIMIT": "7",
+                "JOBS_RATE_LIMIT": "3",
+                "MAX_STORED_BYTES": "1024",
             }
         )
         self.assertEqual(custom.allowed_origins, ("https://ninaman.vercel.app", "https://*.vercel.app"))
         self.assertEqual(custom.job_root, self.tmp / "custom-root")
         self.assertEqual(custom.job_ttl_seconds, 600)
         self.assertEqual(custom.max_active_per_client, 1)
+        self.assertEqual(custom.inspect_rate_limit, 7)
+        self.assertEqual(custom.jobs_rate_limit, 3)
+        self.assertEqual(custom.max_stored_bytes, 1024)
+
+    def test_rate_limits_per_client_and_reset_after_window(self):
+        clock = [100.0]
+        with mock.patch.object(server_module.time, "monotonic", side_effect=lambda: clock[0]):
+            for _ in range(30):
+                status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-inspect1")
+                self.assertEqual(status, 400)
+                self.assertEqual(payload["error"]["code"], "INVALID_URL")
+            status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-inspect1")
+            self.assertEqual(status, 429)
+            self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
+            self.assertEqual(payload["error"]["title"], "Slow down for a moment and try again.")
+            # Another client is not affected.
+            status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-other111")
+            self.assertEqual(status, 400)
+            self.assertEqual(payload["error"]["code"], "INVALID_URL")
+            # After the window the original client is allowed again.
+            clock[0] = 161.0
+            status, _headers, _raw, payload = self.request("POST", "/api/inspect", {}, client="client-inspect1")
+            self.assertEqual(status, 400)
+            self.assertEqual(payload["error"]["code"], "INVALID_URL")
+
+            for _ in range(10):
+                status, _headers, _raw, payload = self.request("POST", "/api/jobs", {}, client="client-jobs1111")
+                self.assertEqual(status, 400)
+                self.assertEqual(payload["error"]["code"], "INVALID_URL")
+            status, _headers, _raw, payload = self.request("POST", "/api/jobs/batch", {"items": []}, client="client-jobs1111")
+            self.assertEqual(status, 429)
+            self.assertEqual(payload["error"]["code"], "RATE_LIMITED")
+            self.assertEqual(payload["error"]["title"], "Slow down for a moment and try again.")
 
 
 if __name__ == "__main__":

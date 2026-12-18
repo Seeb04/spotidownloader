@@ -161,6 +161,49 @@ class JobManagerTests(unittest.TestCase):
         self.assertEqual(manager.cleanup_expired(now=time.time() + 31), 1)
         self.assertFalse((root / active["id"]).exists())
 
+    def test_storage_limit_evicts_oldest_finished_jobs_only(self):
+        active_started = threading.Event()
+        release_active = threading.Event()
+
+        def runner(ctx, opts):
+            slug = opts["url"].rsplit("=", 1)[-1]
+            path = Path(opts["output_dir"]) / f"{slug}.bin"
+            path.write_bytes(b"x" * 10)
+            ctx.add_file(str(path))
+            if slug == "active":
+                active_started.set()
+                while not release_active.is_set():
+                    ctx.check_cancelled()
+                    time.sleep(0.01)
+            return None
+
+        root = self.tmp / "storage-jobs"
+        root.mkdir()
+        manager = JobManager(self.store, runner=runner, job_output_root=root, job_ttl_seconds=1800)
+        finished = []
+        for slug in ("old1", "old2", "old3"):
+            job = manager.create_job(url=f"https://example.com/watch?v={slug}", mode="audio", format="mp3", client_id="client-aaaa1111")
+            final = wait_until(lambda job_id=job["id"]: manager.get_job(job_id, 0, client_id="client-aaaa1111") if manager.get_job(job_id, 0, client_id="client-aaaa1111")["job"]["status"] == "completed" and not manager.active_job_ids() else None)
+            self.assertIsNotNone(final)
+            finished.append(job["id"])
+            time.sleep(0.02)
+
+        self.assertEqual(manager.enforce_storage_limit(25), 1)
+        self.assertFalse((root / finished[0]).exists())
+        self.assertTrue((root / finished[1]).exists())
+        self.assertTrue((root / finished[2]).exists())
+
+        active = manager.create_job(url="https://example.com/watch?v=active", mode="audio", format="mp3", client_id="client-aaaa1111")
+        self.assertTrue(active_started.wait(2))
+        self.assertEqual(manager.enforce_storage_limit(0), 2)
+        self.assertFalse((root / finished[1]).exists())
+        self.assertFalse((root / finished[2]).exists())
+        self.assertIsNotNone(manager.get_job(active["id"], 0, client_id="client-aaaa1111"))
+        self.assertTrue((root / active["id"]).exists())
+        release_active.set()
+        active_final = wait_until(lambda: manager.get_job(active["id"], 0, client_id="client-aaaa1111") if manager.get_job(active["id"], 0, client_id="client-aaaa1111")["job"]["status"] == "completed" else None)
+        self.assertIsNotNone(active_final)
+
     def test_failure_produces_friendly_error_and_history(self):
         def runner(ctx, opts):
             ctx.set_stage("downloading", 30, "Downloading audio", "Broken")

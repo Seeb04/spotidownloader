@@ -41,14 +41,18 @@ def load_web_config(environ: Mapping[str, str]) -> WebConfig:
         job_root=job_root,
         job_ttl_seconds=_positive_int(environ.get("JOB_TTL_SECONDS"), 1800, "JOB_TTL_SECONDS"),
         max_active_per_client=_positive_int(environ.get("MAX_ACTIVE_PER_CLIENT"), 2, "MAX_ACTIVE_PER_CLIENT"),
+        inspect_rate_limit=_positive_int(environ.get("INSPECT_RATE_LIMIT"), 30, "INSPECT_RATE_LIMIT"),
+        jobs_rate_limit=_positive_int(environ.get("JOBS_RATE_LIMIT"), 10, "JOBS_RATE_LIMIT"),
+        max_stored_bytes=_positive_int(environ.get("MAX_STORED_BYTES"), 2 * 1024**3, "MAX_STORED_BYTES"),
     )
 
 
-def _cleanup_loop(manager: JobManager, interval: float) -> None:
+def _cleanup_loop(manager: JobManager, interval: float, max_stored_bytes: int) -> None:
     while True:
         time.sleep(interval)
         try:
             manager.cleanup_expired()
+            manager.enforce_storage_limit(max_stored_bytes)
         except Exception:
             LOGGER.exception("Web worker cleanup failed")
 
@@ -68,7 +72,12 @@ def main() -> int:
     )
     server = create_server(port, host, store=store, manager=manager, web_config=config)
     interval = min(60.0, max(5.0, config.job_ttl_seconds / 2))
-    threading.Thread(target=_cleanup_loop, args=(manager, interval), daemon=True, name="cadence-web-cleanup").start()
+    threading.Thread(
+        target=_cleanup_loop,
+        args=(manager, interval, config.max_stored_bytes),
+        daemon=True,
+        name="cadence-web-cleanup",
+    ).start()
     logging.basicConfig(level=logging.INFO)
     bound_host, bound_port = server.server_address[:2]
     print(f"Ninaman web worker listening on http://{bound_host}:{bound_port}", flush=True)

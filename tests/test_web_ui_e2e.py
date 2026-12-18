@@ -86,6 +86,10 @@ class WebUiE2ETests(unittest.TestCase):
             job_root=cls.job_root,
             job_ttl_seconds=1800,
             max_active_per_client=2,
+            inspect_rate_limit=30,
+            jobs_rate_limit=2,
+            rate_window_seconds=60.0,
+            max_stored_bytes=2 * 1024 * 1024 * 1024,
         )
         cls.worker = create_server(0, store=cls.store, manager=cls.manager, web_config=cls.config)
         cls.api_port = cls.worker.server_address[1]
@@ -290,6 +294,38 @@ class WebUiE2ETests(unittest.TestCase):
         self.assertIn("Ninaman Downloader isn't responding", self.page.locator("#link-alert-title").inner_text())
         self.assertIn("download server didn't answer", self.page.locator("#link-alert-message").inner_text())
         self.assertEqual(self.page.locator("#output-folder-path, #destination-prompt, #browse-btn").count(), 0)
+        self.assert_no_js_errors()
+
+    def test_rate_limit_error_is_plain_toast(self):
+        self.open_app()
+        self.inspect("rate1")
+        for expected_history in (1, 2):
+            self.page.click("#download-btn")
+            self.wait_single_download_ready()
+            self.page.wait_for_function(
+                "count => document.querySelectorAll('#history-list .history-item').length === count",
+                arg=expected_history,
+                timeout=8000,
+            )
+            self.page.wait_for_function("() => document.querySelector('#state-pill-text').textContent.trim() === 'Complete'")
+        self.page.click("#download-btn")
+        self.page.wait_for_selector("#download-error:not([hidden])", timeout=5000)
+        self.assertEqual(self.page.locator("#download-error-title").inner_text().strip(), "Slow down for a moment and try again.")
+        self.assertIn("Too many requests", self.page.locator("#download-error-message").inner_text())
+        self.page.wait_for_selector(".toast:has-text('Too many requests')")
+        self.assertEqual(self.page.locator("#history-list .history-item").count(), 2)
+        self.assert_no_js_errors()
+
+    def test_expired_download_shows_plain_toast(self):
+        self.open_app()
+        self.inspect("expire1")
+        self.page.click("#download-btn")
+        self.wait_single_download_ready()
+        self.manager.cleanup_expired(now=time.time() + 1801)
+        self.page.click("#download-file-btn")
+        self.page.wait_for_selector(".toast:has-text('That download is no longer available')", timeout=5000)
+        self.assertEqual(self.page.url, self.site_origin + "/")
+        self.assertTrue(self.page.is_visible("#inspect-btn"))
         self.assert_no_js_errors()
 
     def test_responsive_layout_and_no_folder_controls(self):

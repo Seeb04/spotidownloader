@@ -737,6 +737,58 @@ class JobManager:
                 removed += 1
         return removed
 
+    def _job_storage_bytes(self, job: dict[str, Any]) -> int:
+        if self._job_output_root is None:
+            return 0
+        try:
+            root = self._job_output_root.resolve()
+            target = Path(str(job.get("output_dir") or "")).resolve()
+        except OSError:
+            return 0
+        if target == root or root not in target.parents or not target.exists():
+            return 0
+        total = 0
+        try:
+            for path in target.rglob("*"):
+                if path.is_file():
+                    try:
+                        total += path.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            return total
+        return total
+
+    def enforce_storage_limit(self, max_bytes: int) -> int:
+        if self._job_output_root is None:
+            return 0
+        limit = max(0, int(max_bytes))
+        removed = 0
+        with self._lock:
+            total = sum(self._job_storage_bytes(job) for job in self._jobs.values())
+            if total <= limit:
+                return 0
+            candidates = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if job_id not in self._active_ids and job.get("status") not in _ACTIVE_STATUSES
+            ]
+            candidates.sort(
+                key=lambda job_id: (
+                    self._finished_at.get(job_id, 0.0),
+                    str(self._jobs[job_id].get("created_at") or ""),
+                    job_id,
+                )
+            )
+            for job_id in candidates:
+                if total <= limit:
+                    break
+                size = self._job_storage_bytes(self._jobs[job_id])
+                self._remove_job_locked(job_id)
+                total = max(0, total - size)
+                removed += 1
+        return removed
+
     # ── Context mutation methods (all called with or without the lock) ────────
 
     def _log(self, job_id: str, level: str, message: str) -> None:
