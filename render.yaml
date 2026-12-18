@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: ninaman-worker
+    runtime: python
+    plan: free
+    buildCommand: python scripts/render_build.py && pip install -r requirements-web.txt
+    startCommand: python -m cadence.web_worker
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: JOB_ROOT
+        value: /tmp/ninaman-web
+      - key: JOB_TTL_SECONDS
+        value: "1800"
+      - key: MAX_ACTIVE_PER_CLIENT
+        value: "2"
+      - key: ALLOWED_ORIGINS
+        value: https://*.vercel.app

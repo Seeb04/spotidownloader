@@ -46,29 +46,43 @@ python -m http.server 3000 --directory public
 
 Open `http://127.0.0.1:3000`. The default worker origin is `http://127.0.0.1:8000`; the default allowed browser origin is `http://127.0.0.1:3000` and `http://localhost:3000`. Set `NINAMAN_API_URL` before `node scripts/build_web.mjs` to point the built site at a different worker.
 
-## Deployment
+## Deployment (Vercel + Render, no Docker)
 
-### 1. Worker container
+### 1. Worker on Render
 
-`Dockerfile` builds a Linux worker with Python 3.11, Debian FFmpeg/ffprobe, QuickJS-NG `v0.18.0` (Linux x86_64 asset, SHA-256 pinned) and `requirements-web.txt`. Build and run it locally with:
+Push this repo to GitHub, then in the Render Dashboard create a **New → Web Service** from the repo (or **New → Blueprint** to apply the included `render.yaml`).
 
-```powershell
-docker build -t ninaman-web-worker .
-docker run --rm -p 8000:8000 -e ALLOWED_ORIGINS=http://127.0.0.1:3000 ninaman-web-worker
-```
+- Runtime/Language: **Python 3**
+- Build Command: `python scripts/render_build.py && pip install -r requirements-web.txt`
+- Start Command: `python -m cadence.web_worker`
+- Health check path: `/api/health`
+- Python version: `3.11.9` (`PYTHON_VERSION` env var; also pinned by `.python-version`)
+- Environment variables:
+  - `JOB_ROOT=/tmp/ninaman-web`
+  - `JOB_TTL_SECONDS=1800`
+  - `MAX_ACTIVE_PER_CLIENT=2`
+  - `ALLOWED_ORIGINS=https://*.vercel.app` (or your exact Vercel URL plus preview pattern)
+  - Optional limits: `INSPECT_RATE_LIMIT=30`, `JOBS_RATE_LIMIT=10`, `THUMBNAIL_RATE_LIMIT=120`, `MAX_STORED_BYTES=2147483648`
 
-`fly.toml` in the repo root is a single-machine Fly.io config (port 8000, 2 GB memory, auto-stop disabled, `/api/health` check). Deploy from the repository root with `fly deploy` after `fly auth login`; update `app`, `primary_region` and `ALLOWED_ORIGINS` in `fly.toml`. Any other container host (Railway, Render, a VPS) works with the same Dockerfile and environment variables.
+`scripts/render_build.py` downloads the pinned Linux `ffmpeg`/`ffprobe` (BtbN GPL 9.1 build) and QuickJS-NG `v0.18.0` into `vendor/`, verifying both SHA-256 hashes, so no Docker or `apt` step is needed. Render runs the worker on `python -m cadence.web_worker`, binding to the provided `PORT` on `0.0.0.0`. Copy the deployed service URL, e.g. `https://<service>.onrender.com`.
+
+`render.yaml` in the repo root contains these same settings for Render Blueprint deploys; after creation confirm `PYTHON_VERSION`, `ALLOWED_ORIGINS` and the instance plan in the Render Dashboard.
 
 ### 2. Vercel static site
 
-Import the repository into Vercel and use these project settings:
+Import the same GitHub repo into Vercel and use these project settings:
 
 - Root directory: repository root
+- Framework preset: **Other**
 - Build command: `node scripts/build_web.mjs` (also in `vercel.json`)
 - Output directory: `public`
-- Environment variable: `NINAMAN_API_URL=https://<worker-domain>` (no trailing slash)
+- Environment variable: `NINAMAN_API_URL=https://<service>.onrender.com` (no trailing slash)
 
-Deploy, then set the worker's `ALLOWED_ORIGINS` to the Vercel production domain and preview pattern, for example `https://<site>.vercel.app,https://*.vercel.app`. No access code, login or account setup is required; the site is open to everyone. There is no `WEB_ACCESS_CODE` variable.
+Deploy. Then update Render's `ALLOWED_ORIGINS` to include your Vercel production domain (for example `https://<site>.vercel.app,https://*.vercel.app`) and let the worker redeploy. No access code, login or account setup is required; the site is open to everyone. There is no `WEB_ACCESS_CODE` variable.
+
+### Optional container deployment
+
+`Dockerfile` and `fly.toml` remain in the repo for container hosts, but are not needed for Render. The Dockerfile uses the same pinned QuickJS/FFmpeg setup for Linux.
 
 ### Worker environment variables
 
@@ -98,9 +112,9 @@ python -m unittest discover -s tests -t .
 .venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-The 115 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle/cancellation/concurrency, per-client isolation, browser downloads (single, Unicode names, ZIP including duplicate names and non-blocking archive creation), TTL/orphan cleanup, storage eviction, IP rate limits, thumbnail host/rate limits, batch rollback and 3-link batches, web worker config, metadata/cover-art embedding, yt-dlp hooks, FFmpeg/QuickJS discovery, static build output and UI/palette/copy contracts. The 7 Playwright end-to-end browser tests run when Playwright is installed (as in the global Python environment) and are skipped otherwise.
+The 117 tests cover URL validation, error classification, Spotify embed parsing, job lifecycle/cancellation/concurrency, per-client isolation, browser downloads (single, Unicode names, ZIP including duplicate names and non-blocking archive creation), TTL/orphan cleanup, storage eviction, IP rate limits, thumbnail host/rate limits, batch rollback and 3-link batches, web worker config, Render build extraction, metadata/cover-art embedding, yt-dlp hooks, FFmpeg/QuickJS discovery, static build output and UI/palette/copy contracts. The 7 Playwright end-to-end browser tests run when Playwright is installed (as in the global Python environment) and are skipped otherwise.
 
-Live checks performed against the worker on this machine: health reported `all_ready: true`; YouTube audio MP3 (19 s "Me at the zoo" with tags and cover art), YouTube video MP4 360p, Spotify MP3 ("Money For Nothing - Remastered 1996" with tags and cover art), a YouTube + Spotify batch, and short-TTL expiry/cleanup all passed. The Docker image itself was not built in this environment (Docker was unavailable); build it with `docker build -t ninaman-web-worker .` before the first deployment. Multi-file ZIP delivery and cancel/retry paths are covered by automated tests.
+Live checks performed against the worker on this machine: health reported `all_ready: true`; YouTube audio MP3 (19 s "Me at the zoo" with tags and cover art), YouTube video MP4 360p, Spotify MP3 ("Money For Nothing - Remastered 1996" with tags and cover art), a YouTube + Spotify batch, and short-TTL expiry/cleanup all passed. `scripts/render_build.py` downloaded and SHA-verified the pinned Linux FFmpeg/ffprobe and QuickJS binaries successfully. The Render service itself has not been deployed yet, so the Render Linux runtime and first cloud-IP download should be smoke-tested after deployment. Multi-file ZIP delivery and cancel/retry paths are covered by automated tests.
 
 ## Files
 
@@ -121,9 +135,12 @@ cadence/
     app.js                 Frontend state, polling, browser downloads, local history
     favicon.svg
 scripts/build_web.mjs      Builds public/ and generated config.js
-Dockerfile                 Linux worker image
+scripts/render_build.py    Fetches pinned Linux FFmpeg/ffprobe and QuickJS for Render
+render.yaml                Render Blueprint for the native Python worker
+.python-version            Pins Python 3.11.9 for Render
+Dockerfile                 Optional Linux worker image
 requirements-web.txt       Worker Python dependencies
-fly.toml                   Single-machine Fly.io worker config
+fly.toml                   Optional single-machine Fly.io worker config
 vercel.json                Vercel static build, output and security headers
 tests/                     Offline unit tests and Playwright web tests
 ```
