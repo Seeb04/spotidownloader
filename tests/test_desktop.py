@@ -78,7 +78,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(fake.windows), 1)
         window = fake.windows[0]
         title, url = window.args[0], window.args[1]
-        self.assertEqual(title, "Ninaman Downloader")
+        self.assertEqual(title, "BoingBoing Downloader")
         self.assertTrue(url.startswith("http://127.0.0.1:"))
         self.assertEqual(window.kwargs["width"], WINDOW_WIDTH)
         self.assertEqual(window.kwargs["height"], WINDOW_HEIGHT)

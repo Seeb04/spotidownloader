@@ -7,19 +7,19 @@ ROOT = Path(__file__).resolve().parent.parent
 class InstallerContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.iss = (ROOT / "installer" / "NinamanDownloader.iss").read_text(encoding="utf-8")
+        cls.iss = (ROOT / "installer" / "BoingBoingDownloader.iss").read_text(encoding="utf-8")
         cls.build = (ROOT / "scripts" / "build_installer.ps1").read_text(encoding="utf-8")
         cls.bat = (ROOT / "build_installer.bat").read_text(encoding="utf-8")
 
     def test_installer_script_has_required_install_layout(self):
         for token in [
             "PrivilegesRequired=lowest",
-            "DefaultDirName={localappdata}\\Programs\\Ninaman Downloader",
+            "DefaultDirName={localappdata}\\Programs\\BoingBoing Downloader",
             "OutputBaseFilename={#SetupName}",
-            "NinamanDownloader-Setup-WithWebView2",
-            "NinamanDownloader-Setup-WithoutWebView2",
+            "BoingBoingDownloader-Setup-WithWebView2",
+            "BoingBoingDownloader-Setup-WithoutWebView2",
             "#ifdef WithWebView2",
-            "NinamanDownloader.exe",
+            "BoingBoingDownloader.exe",
             "ffmpeg\\bin",
             "ffprobe.exe",
             "FFmpeg-LICENSE.txt",
@@ -42,8 +42,8 @@ class InstallerContractTests(unittest.TestCase):
             "/DAppVersion=",
             "/DWithWebView2",
             "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
-            "NinamanDownloader-Setup-WithWebView2.exe",
-            "NinamanDownloader-Setup-WithoutWebView2.exe",
+            "BoingBoingDownloader-Setup-WithWebView2.exe",
+            "BoingBoingDownloader-Setup-WithoutWebView2.exe",
         ]:
             with self.subTest(token=token):
                 self.assertIn(token, self.build)

@@ -1,4 +1,4 @@
-; Inno Setup 6 script for Ninaman Downloader.
+; Inno Setup 6 script for BoingBoing Downloader.
 ; Built by scripts\build_installer.ps1, which passes /DAppVersion=<version>.
 
 #ifndef AppVersion
@@ -6,20 +6,20 @@
 #endif
 
 #ifdef WithWebView2
-  #define SetupName "NinamanDownloader-Setup-WithWebView2"
+  #define SetupName "BoingBoingDownloader-Setup-WithWebView2"
 #else
-  #define SetupName "NinamanDownloader-Setup-WithoutWebView2"
+  #define SetupName "BoingBoingDownloader-Setup-WithoutWebView2"
 #endif
 
-#define AppName "Ninaman Downloader"
-#define AppExeName "NinamanDownloader.exe"
+#define AppName "BoingBoing Downloader"
+#define AppExeName "BoingBoingDownloader.exe"
 
 [Setup]
 AppId={{6F2E1C4A-9B7D-4E3F-A1C2-5D8E0F7A9B31}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppName}
-DefaultDirName={localappdata}\Programs\Ninaman Downloader
+DefaultDirName={localappdata}\Programs\BoingBoing Downloader
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

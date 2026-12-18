@@ -140,7 +140,7 @@ class YtHelpersTests(unittest.TestCase):
         self.assertIsInstance(opts["outtmpl"], dict)
         self.assertTrue(opts["outtmpl"]["default"].endswith(f"{FILENAME_PREFIX} - %(title)s.%(ext)s"))
         self.assertEqual(Path(opts["outtmpl"]["default"]).name, f"{FILENAME_PREFIX} - %(title)s.%(ext)s")
-        self.assertEqual(Path(opts["outtmpl"]["pl_thumbnail"]).name, f".ninaman-playlist-cover-{job.playlist_cover_token}.%(ext)s")
+        self.assertEqual(Path(opts["outtmpl"]["pl_thumbnail"]).name, f".boingboing-playlist-cover-{job.playlist_cover_token}.%(ext)s")
 
         ctx = FakeCtx()
         job = _YtDlpJob(ctx, {"mode": "audio", "format": "mp3", "quality": "Best", "output_dir": tempfile.gettempdir(), "url": "https://www.youtube.com/watch?v=abc123", "kind": "video", "item_count": 1})
@@ -172,7 +172,7 @@ class YtHelpersTests(unittest.TestCase):
     def test_spotify_output_template_uses_prefix(self):
         template = _spotdl_output_template(Path(tempfile.gettempdir()))
         self.assertEqual(Path(template).name, f"{FILENAME_PREFIX} - {{artists}} - {{title}}.{{output-ext}}")
-        self.assertEqual(FILENAME_PREFIX, "NinamanInititated")
+        self.assertEqual(FILENAME_PREFIX, "BoingBoingInititated")
 
 
 class YtDlpSingleHooksTests(unittest.TestCase):
@@ -286,7 +286,7 @@ class YtDlpSingleHooksTests(unittest.TestCase):
         ytdl.write_text("state", encoding="utf-8")
         track_thumb = tmp / "Track One.webp"
         track_thumb.write_bytes(b"thumb")
-        playlist_thumb = tmp / f".ninaman-playlist-cover-{job.playlist_cover_token}.jpg"
+        playlist_thumb = tmp / f".boingboing-playlist-cover-{job.playlist_cover_token}.jpg"
         playlist_thumb.write_bytes(b"playlist cover")
         # A different concurrent job's freshly written cover must be left alone.
         other_job_thumb = tmp / "Another Track.webp"

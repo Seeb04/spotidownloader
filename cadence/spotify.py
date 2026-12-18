@@ -1,6 +1,6 @@
 """Read Spotify track, album, playlist and artist pages without an API key.
 
-Spotify's public embed pages carry the metadata Ninaman Downloader needs (titles, artists,
+Spotify's public embed pages carry the metadata BoingBoing Downloader needs (titles, artists,
 durations and the track list) inside their server-rendered state. Reading that
 page takes a fraction of a second, unlike booting spotDL's Spotify client,
 which retries a blocked anonymous-token endpoint and can stall for a minute.
@@ -203,7 +203,7 @@ def resolve_spotify(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
         raise AppError(
             "SPOTIFY_UNREADABLE",
             "Spotify's page couldn't be read",
-            "The link opened, but Spotify didn't include the track details Ninaman Downloader needs.",
+            "The link opened, but Spotify didn't include the track details BoingBoing Downloader needs.",
             "Copy a fresh share link from Spotify and try again.",
             status=502,
         )

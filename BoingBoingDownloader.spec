@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Ninaman Downloader.
+"""PyInstaller spec for BoingBoing Downloader.
 
 Build from the project root:
     python -m pip install pyinstaller
-    pyinstaller NinamanDownloader.spec --noconfirm
+    pyinstaller BoingBoingDownloader.spec --noconfirm
 """
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
@@ -64,7 +64,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="NinamanDownloader",
+    name="BoingBoingDownloader",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -5,7 +5,7 @@ Two engines sit behind one job interface:
 * yt-dlp handles YouTube and the thousands of sites it supports. Its progress
   and postprocessor hooks give byte-accurate download stats and tell us when
   FFmpeg starts merging, decoding or tagging.
-* spotDL handles Spotify. Ninaman Downloader reads the track list from Spotify's embed
+* spotDL handles Spotify. BoingBoing Downloader reads the track list from Spotify's embed
   page, finds a YouTube match for each track with yt-dlp's fast flat search,
   and hands that match to spotDL so it can fetch, convert and tag the audio.
   This avoids spotDL's slow, retry-prone Spotify API client and lets progress
@@ -49,7 +49,7 @@ from .utils import (
 )
 
 # Prefix placed at the start of every downloaded media file.
-FILENAME_PREFIX = "NinamanInititated"
+FILENAME_PREFIX = "BoingBoingInititated"
 
 # ── Stage plans ──────────────────────────────────────────────────────────────
 
@@ -265,8 +265,8 @@ def _require_ytdlp() -> Any:
         raise AppError(
             "YTDLP_MISSING",
             "yt-dlp isn't installed",
-            "Ninaman Downloader uses yt-dlp to read links and download media, but it isn't available in this Python environment.",
-            "Run: python -m pip install yt-dlp: then restart Ninaman Downloader.",
+            "BoingBoing Downloader uses yt-dlp to read links and download media, but it isn't available in this Python environment.",
+            "Run: python -m pip install yt-dlp: then restart BoingBoing Downloader.",
             detail=str(exc),
             status=503,
         ) from exc
@@ -278,7 +278,7 @@ def _require_ffmpeg() -> str:
         raise AppError(
             "FFMPEG_MISSING",
             "FFmpeg is missing",
-            "Ninaman Downloader needs FFmpeg to convert, merge and finish downloads, but couldn't find it.",
+            "BoingBoing Downloader needs FFmpeg to convert, merge and finish downloads, but couldn't find it.",
             "Install FFmpeg and ffprobe on the server PATH, or rebuild the worker container so its bundled FFmpeg is restored.",
             status=503,
         )
@@ -679,7 +679,7 @@ class _YtDlpJob:
         # image next to the downloads. It uses this job's private template, so
         # cleaning only that token's files never touches another concurrent
         # job's item thumbnail in the same batch folder.
-        pattern = f".ninaman-playlist-cover-{self.playlist_cover_token}.*"
+        pattern = f".boingboing-playlist-cover-{self.playlist_cover_token}.*"
         try:
             for entry in Path(self.opts["output_dir"]).glob(pattern):
                 key = str(entry)
@@ -979,7 +979,7 @@ def _build_ytdlp_options(job: _YtDlpJob, yt_dlp: Any, ffmpeg_exe: str) -> dict[s
     options: dict[str, Any] = {
         "outtmpl": {
             "default": str(out_dir / f"{FILENAME_PREFIX} - %(title)s.%(ext)s"),
-            "pl_thumbnail": str(out_dir / f".ninaman-playlist-cover-{job.playlist_cover_token}.%(ext)s"),
+            "pl_thumbnail": str(out_dir / f".boingboing-playlist-cover-{job.playlist_cover_token}.%(ext)s"),
         },
         "quiet": True,
         "no_warnings": True,
@@ -1232,8 +1232,8 @@ def _create_spotdl_downloader(output_dir: Path, fmt: str, ffmpeg_exe: str) -> An
         raise AppError(
             "SPOTDL_UNAVAILABLE",
             "spotDL couldn't start",
-            "Ninaman Downloader uses spotDL to convert and tag Spotify tracks, but its downloader couldn't be initialized.",
-            "Reinstall spotDL (python -m pip install --upgrade spotdl), then restart Ninaman Downloader.",
+            "BoingBoing Downloader uses spotDL to convert and tag Spotify tracks, but its downloader couldn't be initialized.",
+            "Reinstall spotDL (python -m pip install --upgrade spotdl), then restart BoingBoing Downloader.",
             detail=str(exc),
             status=503,
         ) from exc

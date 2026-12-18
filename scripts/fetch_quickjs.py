@@ -57,7 +57,7 @@ def download_quickjs(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Download the QuickJS runtime for Ninaman Downloader.")
+    parser = argparse.ArgumentParser(description="Download the QuickJS runtime for BoingBoing Downloader.")
     parser.add_argument("--dest", type=Path, default=DEFAULT_DEST, help="Folder that should contain qjs.exe")
     parser.add_argument("--force", action="store_true", help="Replace an existing QuickJS binary")
     args = parser.parse_args(argv)

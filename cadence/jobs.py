@@ -54,7 +54,7 @@ def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
         raise AppError(
             "OUTPUT_UNAVAILABLE",
             "Can't use that destination folder",
-            "Ninaman Downloader couldn't create or open the folder you chose.",
+            "BoingBoing Downloader couldn't create or open the folder you chose.",
             "Pick an existing folder such as Downloads or Music. If it's on a removable drive, make sure the drive is connected.",
             detail=payload.get("detail") or str(exc),
             status=400,
@@ -63,7 +63,7 @@ def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
         raise AppError(
             "OUTPUT_NOT_A_FOLDER",
             "That destination isn't a folder",
-            "Ninaman Downloader needs a folder to save downloads into, but that path is a file.",
+            "BoingBoing Downloader needs a folder to save downloads into, but that path is a file.",
             "Choose a folder such as Downloads or Music.",
             status=400,
         )
@@ -74,8 +74,8 @@ def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
         payload = classify_exception(exc, context="download")
         raise AppError(
             "OUTPUT_NOT_WRITABLE",
-            "Ninaman Downloader can't save to that folder",
-            "Windows didn't let Ninaman Downloader create files in the destination folder.",
+            "BoingBoing Downloader can't save to that folder",
+            "Windows didn't let BoingBoing Downloader create files in the destination folder.",
             "Choose a folder inside your Downloads or Music library, or check the folder's permissions.",
             detail=payload.get("detail") or str(exc),
             status=400,
@@ -203,7 +203,7 @@ class JobManager:
 
         mode_value = str(mode or "video").lower()
         if mode_value not in ("audio", "video"):
-            raise AppError("INVALID_OPTIONS", "That download mode isn't available", "Ninaman Downloader can save either audio or video.", "Choose Audio or Video and try again.")
+            raise AppError("INVALID_OPTIONS", "That download mode isn't available", "BoingBoing Downloader can save either audio or video.", "Choose Audio or Video and try again.")
         if spotify:
             mode_value = "audio"
 
@@ -213,7 +213,7 @@ class JobManager:
                 raise AppError(
                     "INVALID_FORMAT",
                     "That audio format isn't supported",
-                    f"Ninaman Downloader can save audio as {', '.join(name.upper() for name in AUDIO_FORMATS)}.",
+                    f"BoingBoing Downloader can save audio as {', '.join(name.upper() for name in AUDIO_FORMATS)}.",
                     "Pick one of the listed formats and try again.",
                 )
         else:
@@ -225,7 +225,7 @@ class JobManager:
                 raise AppError(
                     "INVALID_QUALITY",
                     "That video quality isn't available",
-                    "Ninaman Downloader can save Best, 2160p, 1440p, 1080p, 720p, 480p or 360p video.",
+                    "BoingBoing Downloader can save Best, 2160p, 1440p, 1080p, 720p, 480p or 360p video.",
                     "Pick one of the listed qualities and try again.",
                 )
         else:
@@ -238,7 +238,7 @@ class JobManager:
         free = max(0, MAX_ACTIVE_JOBS - active)
         if needed <= 1 and free == 0:
             title = f"{MAX_ACTIVE_JOBS} downloads are already running"
-            message = f"Ninaman Downloader can download up to {MAX_ACTIVE_JOBS} items at once."
+            message = f"BoingBoing Downloader can download up to {MAX_ACTIVE_JOBS} items at once."
         else:
             title = "Not enough download slots"
             slots_word = "slot" if free == 1 else "slots"

@@ -107,7 +107,7 @@ def classify_exception(
         return _error(
             "PERMISSION_DENIED",
             "Windows blocked access to that folder",
-            prefix + "Ninaman Downloader doesn't have permission to write there.",
+            prefix + "BoingBoing Downloader doesn't have permission to write there.",
             "Choose a folder inside your Downloads or Music library, or check the folder's permissions.",
             raw,
         )
@@ -116,7 +116,7 @@ def classify_exception(
         return _error(
             "FILE_IN_USE",
             "A file is open in another app",
-            prefix + "Another program is holding the file Ninaman Downloader needs to replace.",
+            prefix + "Another program is holding the file BoingBoing Downloader needs to replace.",
             "Close the player or editor using that file, then try again.",
             raw,
         )
@@ -126,8 +126,8 @@ def classify_exception(
         return _error(
             "FFMPEG_MISSING",
             "FFmpeg is missing",
-            "Ninaman Downloader needs FFmpeg to convert and finish downloads, but couldn't find it.",
-            "Install FFmpeg and make sure both ffmpeg and ffprobe are on your PATH, then restart Ninaman Downloader.",
+            "BoingBoing Downloader needs FFmpeg to convert and finish downloads, but couldn't find it.",
+            "Install FFmpeg and make sure both ffmpeg and ffprobe are on your PATH, then restart BoingBoing Downloader.",
             raw,
         )
 
@@ -196,7 +196,7 @@ def classify_exception(
         return _error(
             "UNSUPPORTED_URL",
             "That link isn't supported",
-            prefix + "The page doesn't contain media Ninaman Downloader knows how to download.",
+            prefix + "The page doesn't contain media BoingBoing Downloader knows how to download.",
             "Open the link in your browser and copy the address of the actual video, song or playlist.",
             raw,
         )
@@ -205,7 +205,7 @@ def classify_exception(
         return _error(
             "ACCESS_DENIED",
             "The site refused access",
-            prefix + "This page needs permission Ninaman Downloader doesn't have.",
+            prefix + "This page needs permission BoingBoing Downloader doesn't have.",
             "Make sure the link is public and works in a private browser window, then try again.",
             raw,
         )
@@ -240,7 +240,7 @@ def classify_exception(
         return _error(
             "NO_MATCH",
             "Couldn't find a matching source",
-            prefix + "Ninaman Downloader couldn't find a downloadable version of this track.",
+            prefix + "BoingBoing Downloader couldn't find a downloadable version of this track.",
             "The track may be too rare or region-locked. Try another link or a different track.",
             raw,
         )
@@ -258,7 +258,7 @@ def classify_exception(
         return _error(
             "LIVE_STREAM",
             "Live streams can't be saved",
-            prefix + "Ninaman Downloader downloads finished media, not an ongoing broadcast.",
+            prefix + "BoingBoing Downloader downloads finished media, not an ongoing broadcast.",
             "Try again after the stream has ended and a replay is posted.",
             raw,
         )

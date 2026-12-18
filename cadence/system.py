@@ -22,7 +22,7 @@ _WINDOWS_FOLDER_PICKER_CSHARP = r"""
 using System;
 using System.Runtime.InteropServices;
 
-public static class NinamanFolderPicker
+public static class BoingBoingFolderPicker
 {
     private const uint FOS_NOCHANGEDIR = 0x00000008;
     private const uint FOS_PICKFOLDERS = 0x00000020;
@@ -171,7 +171,7 @@ def _windows_folder_picker_script(initial_path: str) -> str:
         + _WINDOWS_FOLDER_PICKER_CSHARP
         + "\n'@\n"
         "$owner = New-Object System.Windows.Forms.Form\n"
-        "$owner.Text = 'Ninaman Downloader'\n"
+        "$owner.Text = 'BoingBoing Downloader'\n"
         "$owner.TopMost = $true\n"
         "$owner.StartPosition = 'CenterScreen'\n"
         "$owner.ShowInTaskbar = $false\n"
@@ -182,7 +182,7 @@ def _windows_folder_picker_script(initial_path: str) -> str:
         "$owner.Activate()\n"
         "try {\n"
         "    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
-        "    $result = [NinamanFolderPicker]::Pick($owner.Handle, 'Choose where Ninaman Downloader saves downloads', "
+        "    $result = [BoingBoingFolderPicker]::Pick($owner.Handle, 'Choose where BoingBoing Downloader saves downloads', "
         + initial
         + ")\n"
         "    if (-not [string]::IsNullOrEmpty($result)) { Write-Output $result }\n"
@@ -248,7 +248,7 @@ def _pick_folder_tk(initial: str | None) -> str | None:
         except Exception:
             pass
         try:
-            selected = filedialog.askdirectory(initialdir=initial or str(Path.home()), title="Choose where Ninaman Downloader saves downloads", mustexist=False)
+            selected = filedialog.askdirectory(initialdir=initial or str(Path.home()), title="Choose where BoingBoing Downloader saves downloads", mustexist=False)
         finally:
             root.destroy()
         return selected or None
@@ -256,7 +256,7 @@ def _pick_folder_tk(initial: str | None) -> str | None:
         raise AppError(
             "FOLDER_PICKER_FAILED",
             "Couldn't open the folder picker",
-            "This system didn't let Ninaman Downloader open a folder picker window.",
+            "This system didn't let BoingBoing Downloader open a folder picker window.",
             "Type or paste a folder path into the destination field instead.",
             detail=str(exc),
             status=500,

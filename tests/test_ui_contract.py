@@ -38,8 +38,8 @@ class UiContractTests(unittest.TestCase):
 
     def test_plain_required_copy_is_present(self):
         required_html = [
-            "<title>Ninaman Downloader</title>",
-            "<h1>Ninaman Downloader</h1>",
+            "<title>BoingBoing Downloader</title>",
+            "<h1>BoingBoing Downloader</h1>",
             "Download audio and video from Spotify, YouTube, and other sites.",
             "No link loaded.",
             "No active download.",

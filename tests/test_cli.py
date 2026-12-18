@@ -32,14 +32,14 @@ class CliTests(unittest.TestCase):
                 main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn(__version__, out.getvalue())
-        self.assertIn("Ninaman Downloader", out.getvalue())
+        self.assertIn("BoingBoing Downloader", out.getvalue())
 
     def test_startup_error_is_reported_and_returns_nonzero(self):
         with mock.patch("cadence.cli.run_desktop", side_effect=AppError("DESKTOP_UNAVAILABLE", "No window", "Couldn't open it.", "Install WebView2.", status=503)):
             with redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(main([]), 1)
         text = err.getvalue()
-        self.assertIn("Ninaman Downloader couldn't start: Couldn't open it.", text)
+        self.assertIn("BoingBoing Downloader couldn't start: Couldn't open it.", text)
         self.assertIn("Install WebView2.", text)
 
     def test_help_mentions_desktop_app_not_browser(self):
@@ -47,7 +47,7 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["--help"])
         text = out.getvalue()
-        self.assertIn("Ninaman Downloader", text)
+        self.assertIn("BoingBoing Downloader", text)
         self.assertNotIn("browser", text.lower())
 
 

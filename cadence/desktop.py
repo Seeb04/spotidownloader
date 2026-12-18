@@ -1,4 +1,4 @@
-"""Native desktop window for Ninaman Downloader, backed by pywebview."""
+"""Native desktop window for BoingBoing Downloader, backed by pywebview."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .config import config_dir
 from .errors import AppError
 from .server import create_server
 
-APP_TITLE = "Ninaman Downloader"
+APP_TITLE = "BoingBoing Downloader"
 WINDOW_WIDTH = 1180
 WINDOW_HEIGHT = 800
 WINDOW_MIN_SIZE = (920, 640)
@@ -46,7 +46,7 @@ def _import_webview() -> Any:
         raise AppError(
             "DESKTOP_UNAVAILABLE",
             "Desktop window support is missing",
-            "Ninaman Downloader needs the pywebview package to open its own window.",
+            "BoingBoing Downloader needs the pywebview package to open its own window.",
             "Install it with: python -m pip install pywebview — then restart the app.",
             detail=str(exc),
             status=503,
@@ -97,7 +97,7 @@ def run_desktop(port: int = 0, verbose: bool = False, webview_module: Any = None
         raise AppError(
             "DESKTOP_UNAVAILABLE",
             "Couldn't open the app window",
-            "Ninaman Downloader couldn't start its desktop window.",
+            "BoingBoing Downloader couldn't start its desktop window.",
             "On Windows, install the Microsoft Edge WebView2 Runtime and try again. On Linux, install GTK 3 or Qt WebKit.",
             detail=str(exc),
             status=503,

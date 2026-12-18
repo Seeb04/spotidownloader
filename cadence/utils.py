@@ -123,7 +123,7 @@ def normalize_url(raw: str) -> str:
         raise AppError(
             "INVALID_URL",
             "That doesn't look like a link",
-            "Ninaman Downloader only understands full web links, like https://open.spotify.com/track/…",
+            "BoingBoing Downloader only understands full web links, like https://open.spotify.com/track/…",
             "Copy the address from your browser, or use Share → Copy link in the app.",
         )
 
@@ -181,7 +181,7 @@ def spotify_link_info(url: str) -> tuple[str, str, str]:
         raise AppError(
             "UNSUPPORTED_SPOTIFY_URL",
             "That Spotify link isn't supported",
-            "Ninaman Downloader can save Spotify tracks, albums, playlists and an artist's top tracks.",
+            "BoingBoing Downloader can save Spotify tracks, albums, playlists and an artist's top tracks.",
             "Open the track, album or playlist in Spotify, choose Share → Copy link, and paste it here.",
         )
     kind, item_id = parts

@@ -1,4 +1,4 @@
-"""Download and unpack the FFmpeg build used by Ninaman Downloader.
+"""Download and unpack the FFmpeg build used by BoingBoing Downloader.
 
 Standard library only so it can run before the project's virtual environment
 has any third-party packages installed.
@@ -27,7 +27,7 @@ _REQUIRED_MEMBERS = (
 )
 _REQUIRED_FILES = tuple(relative for _suffix, relative in _REQUIRED_MEMBERS)
 _INCOMPLETE_MARKER = ".incomplete"
-_USER_AGENT = "NinamanDownloaderSetup/1.0"
+_USER_AGENT = "BoingBoingDownloaderSetup/1.0"
 _TIMEOUT_SECONDS = 60
 
 
@@ -184,7 +184,7 @@ def fetch_sha256(url: str = FFMPEG_SHA256_URL) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Download or extract the FFmpeg build for Ninaman Downloader.")
+    parser = argparse.ArgumentParser(description="Download or extract the FFmpeg build for BoingBoing Downloader.")
     parser.add_argument("--dest", type=Path, default=DEFAULT_DEST, help="Folder that should contain bin/ffmpeg.exe and bin/ffprobe.exe")
     parser.add_argument("--force", action="store_true", help="Replace an existing FFmpeg install")
     parser.add_argument("--archive", type=Path, help="Extract this local FFmpeg zip instead of downloading")
@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.archive:
             extract_ffmpeg_zip(args.archive, destination)
         else:
-            with tempfile.TemporaryDirectory(prefix="ninaman-ffmpeg-") as temp_dir:
+            with tempfile.TemporaryDirectory(prefix="boingboing-ffmpeg-") as temp_dir:
                 temp = Path(temp_dir)
                 archive = temp / "ffmpeg.zip"
                 print(f"Downloading FFmpeg from {FFMPEG_ZIP_URL} ...")

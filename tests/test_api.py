@@ -93,7 +93,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("default-src 'self'", headers["content-security-policy"])
         self.assertEqual(headers["x-content-type-options"], "nosniff")
         text = raw.decode("utf-8")
-        self.assertIn("Ninaman Downloader", text)
+        self.assertIn("BoingBoing Downloader", text)
         self.assertIn("/assets/app.js", text)
         for asset, content_type in [("/assets/styles.css", "text/css"), ("/assets/app.js", "text/javascript"), ("/assets/favicon.svg", "image/svg+xml")]:
             with self.subTest(asset=asset):
@@ -121,7 +121,7 @@ class ApiTests(unittest.TestCase):
         status, _headers, _raw, payload = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["app"], "Ninaman Downloader")
+        self.assertEqual(payload["app"], "BoingBoing Downloader")
         self.assertIn("tools", payload)
         for tool in ("yt_dlp", "spotdl", "ffmpeg"):
             self.assertIn(tool, payload["tools"])
@@ -396,7 +396,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(log_path.is_file())
         self.assertEqual(log_path.parent, self.tmp / "logs")
         text = log_path.read_text(encoding="utf-8")
-        self.assertIn("Ninaman Downloader log", text)
+        self.assertIn("BoingBoing Downloader log", text)
         self.assertIn("Status: completed", text)
         self.assertIn("https://example.com/watch?v=fast", text)
         self.assertIn("Made a file", text)

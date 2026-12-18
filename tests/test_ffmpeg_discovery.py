@@ -32,7 +32,7 @@ class FfmpegDiscoveryTests(unittest.TestCase):
 
     def test_frozen_install_ffmpeg_found_beside_exe(self):
         installed = self._touch(f"install/ffmpeg/bin/{FFMPEG_NAME}")
-        exe = self.tmp / "install/NinamanDownloader.exe"
+        exe = self.tmp / "install/BoingBoingDownloader.exe"
         exe.write_bytes(b"x")
         with mock.patch.object(downloader.sys, "frozen", True, create=True), \
              mock.patch.object(downloader.sys, "executable", str(exe)), \

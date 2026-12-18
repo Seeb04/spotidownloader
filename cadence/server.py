@@ -48,7 +48,7 @@ def format_job_log(snapshot: dict[str, Any]) -> str:
     if job.get("mode") == "video" and job.get("quality"):
         mode_line += f" / {job.get('quality')}"
     lines = [
-        "Ninaman Downloader log",
+        "BoingBoing Downloader log",
         f"Job: {job.get('title') or 'Untitled'}",
         f"URL: {job.get('url') or ''}",
         f"Source: {job.get('source_label') or ''}",
@@ -145,9 +145,9 @@ class CadenceHandler(BaseHTTPRequestHandler):
         self._send_error_payload(
             {
                 "code": "INTERNAL_ERROR",
-                "title": "Something went wrong inside Ninaman Downloader",
+                "title": "Something went wrong inside BoingBoing Downloader",
                 "message": "The app hit an unexpected problem while handling that request.",
-                "hint": "Try that again. If it keeps happening, restart Ninaman Downloader.",
+                "hint": "Try that again. If it keeps happening, restart BoingBoing Downloader.",
             },
             500,
         )
@@ -161,14 +161,14 @@ class CadenceHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise AppError("BAD_REQUEST", "That request couldn't be read", "The request size was invalid.", "Reload the page and try again.", status=400) from exc
         if length < 0 or length > _MAX_BODY_BYTES:
-            raise AppError("REQUEST_TOO_LARGE", "That request is too large", "Ninaman Downloader only accepts small requests from its own interface.", "Reload the page and try again.", status=413)
+            raise AppError("REQUEST_TOO_LARGE", "That request is too large", "BoingBoing Downloader only accepts small requests from its own interface.", "Reload the page and try again.", status=413)
         if length == 0:
             return {}
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
-            raise AppError("BAD_REQUEST", "That request couldn't be read", "The app sent data Ninaman Downloader didn't understand.", "Reload the page and try again.", status=400) from exc
+            raise AppError("BAD_REQUEST", "That request couldn't be read", "The app sent data BoingBoing Downloader didn't understand.", "Reload the page and try again.", status=400) from exc
         if not isinstance(data, dict):
             raise AppError("BAD_REQUEST", "That request couldn't be read", "The app sent data in an unexpected shape.", "Reload the page and try again.", status=400)
         return data
@@ -257,7 +257,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
                 raise AppError(
                     "JOB_NOT_FOUND",
                     "That download is no longer available",
-                    "Ninaman Downloader doesn't have a record of this job anymore.",
+                    "BoingBoing Downloader doesn't have a record of this job anymore.",
                     "Start a new download from the link above.",
                     status=404,
                 )
@@ -265,17 +265,17 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/"):
-            raise AppError("NOT_FOUND", "That action doesn't exist", "The app asked for an address Ninaman Downloader doesn't provide.", "Reload the page and try again.", status=404)
+            raise AppError("NOT_FOUND", "That action doesn't exist", "The app asked for an address BoingBoing Downloader doesn't provide.", "Reload the page and try again.", status=404)
 
-        raise AppError("NOT_FOUND", "That page doesn't exist", "The address you opened isn't part of Ninaman Downloader.", "Go back to the main page and try again.", status=404)
+        raise AppError("NOT_FOUND", "That page doesn't exist", "The address you opened isn't part of BoingBoing Downloader.", "Go back to the main page and try again.", status=404)
 
     def _serve_static(self, name: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or ""):
-            raise AppError("NOT_FOUND", "That file doesn't exist", "The address isn't a valid Ninaman Downloader file.", status=404)
+            raise AppError("NOT_FOUND", "That file doesn't exist", "The address isn't a valid BoingBoing Downloader file.", status=404)
         web_dir = self.server.web_dir.resolve()
         target = (web_dir / name).resolve()
         if target.parent != web_dir or not target.is_file():
-            raise AppError("NOT_FOUND", "That file doesn't exist", "The file you asked for isn't part of Ninaman Downloader.", status=404)
+            raise AppError("NOT_FOUND", "That file doesn't exist", "The file you asked for isn't part of BoingBoing Downloader.", status=404)
         content_type = _ASSET_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         headers = {"Cross-Origin-Resource-Policy": "same-origin"}
         if target.name == "index.html":
@@ -283,7 +283,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
         try:
             body = target.read_bytes()
         except OSError as exc:
-            raise AppError("ASSET_UNREADABLE", "The interface files couldn't be read", "Ninaman Downloader couldn't load its own interface files.", "Reinstall or restart Ninaman Downloader.", detail=str(exc), status=500) from exc
+            raise AppError("ASSET_UNREADABLE", "The interface files couldn't be read", "BoingBoing Downloader couldn't load its own interface files.", "Reinstall or restart BoingBoing Downloader.", detail=str(exc), status=500) from exc
         self._send_bytes(200, body, content_type, cache="no-cache", extra_headers=headers)
 
     # ── POST routes ──────────────────────────────────────────────────────────
@@ -343,12 +343,12 @@ class CadenceHandler(BaseHTTPRequestHandler):
                 raise AppError(
                     "JOB_NOT_FOUND",
                     "That download is no longer available",
-                    "Ninaman Downloader doesn't have a record of this job anymore.",
+                    "BoingBoing Downloader doesn't have a record of this job anymore.",
                     "Start the download again, then save its log.",
                     status=404,
                 )
             logs_dir = self.server.store.path.parent / "logs"
-            log_path = logs_dir / f"NinamanDownloader-log-{job_id}.log"
+            log_path = logs_dir / f"BoingBoingDownloader-log-{job_id}.log"
             try:
                 logs_dir.mkdir(parents=True, exist_ok=True)
                 log_path.write_text(format_job_log(snapshot), encoding="utf-8")
@@ -356,7 +356,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
                 raise AppError(
                     "LOG_SAVE_FAILED",
                     "Couldn't save the log",
-                    "Ninaman Downloader couldn't write the log file.",
+                    "BoingBoing Downloader couldn't write the log file.",
                     "Check that your profile folder is writable, then try again.",
                     detail=str(exc),
                     status=500,
@@ -373,7 +373,7 @@ class CadenceHandler(BaseHTTPRequestHandler):
                 raise AppError(
                     "JOB_NOT_FOUND",
                     "That download is no longer available",
-                    "Ninaman Downloader doesn't have a record of this job anymore.",
+                    "BoingBoing Downloader doesn't have a record of this job anymore.",
                     "Start a new download from the link above.",
                     status=404,
                 )
@@ -426,9 +426,9 @@ class CadenceHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/"):
-            raise AppError("NOT_FOUND", "That action doesn't exist", "The app asked for an address Ninaman Downloader doesn't provide.", "Reload the window and try again.", status=404)
+            raise AppError("NOT_FOUND", "That action doesn't exist", "The app asked for an address BoingBoing Downloader doesn't provide.", "Reload the window and try again.", status=404)
 
-        raise AppError("NOT_FOUND", "That page doesn't exist", "The address you opened isn't part of Ninaman Downloader.", "Go back to the main page and try again.", status=404)
+        raise AppError("NOT_FOUND", "That page doesn't exist", "The address you opened isn't part of BoingBoing Downloader.", "Go back to the main page and try again.", status=404)
 
 
 def create_server(
@@ -448,7 +448,7 @@ def create_server(
         raise AppError(
             "WEB_ASSETS_MISSING",
             "The interface files are missing",
-            "Ninaman Downloader couldn't find its web interface files next to the application.",
+            "BoingBoing Downloader couldn't find its web interface files next to the application.",
             "Reinstall the app, or run it from the project folder.",
             detail=str(resolved_web_dir),
             status=500,

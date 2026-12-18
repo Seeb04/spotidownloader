@@ -1,4 +1,4 @@
-"""Command-line entry point for Ninaman Downloader."""
+"""Command-line entry point for BoingBoing Downloader."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from .errors import AppError
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ninaman-downloader",
-        description="Ninaman Downloader — download audio and video from Spotify, YouTube and other sites.",
+        prog="boingboing-downloader",
+        description="BoingBoing Downloader — download audio and video from Spotify, YouTube and other sites.",
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     parser.add_argument("--port", type=int, default=0, help="Local port for the app's internal server (default: choose a free port).")

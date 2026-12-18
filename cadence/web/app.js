@@ -1,4 +1,4 @@
-/* Ninaman Downloader interface — plain JS, no build step. */
+/* BoingBoing Downloader interface — plain JS, no build step. */
 (function () {
   "use strict";
 
@@ -35,7 +35,7 @@
 
   const LOG_LEVEL_LABELS = { info: "Info", success: "Done", warn: "Warn", error: "Error" };
   const ACTIVE_STATUSES = { queued: true, running: true };
-  const PREFS_KEY = "ninaman.prefs.v1";
+  const PREFS_KEY = "boingboing.prefs.v1";
   const MAX_BATCH_SLOTS = 5;
   const BATCH_POLL_MS = 240;
 
@@ -295,7 +295,7 @@
     return {
       code: "UNKNOWN",
       title: "Something went wrong",
-      message: "Ninaman Downloader hit an unexpected problem.",
+      message: "BoingBoing Downloader hit an unexpected problem.",
       hint: "Restart the app and try again."
     };
   }
@@ -303,9 +303,9 @@
   function networkErrorPayload() {
     return {
       code: "LOCAL_SERVER_UNAVAILABLE",
-      title: "Ninaman Downloader isn't responding",
+      title: "BoingBoing Downloader isn't responding",
       message: "The local server didn't answer.",
-      hint: "Restart Ninaman Downloader and try again."
+      hint: "Restart BoingBoing Downloader and try again."
     };
   }
 
@@ -336,7 +336,7 @@
       const payload = data && data.error ? data.error : {
         code: "BAD_RESPONSE",
         title: "Something went wrong",
-        message: "Ninaman Downloader returned an unexpected response.",
+        message: "BoingBoing Downloader returned an unexpected response.",
         hint: "Restart the app and try again."
       };
       const failure = new Error(payload.message || "request failed");
@@ -1000,7 +1000,7 @@
     el.askDestinationBtn.disabled = true;
     try {
       const ok = await saveDestinationChoice("ask");
-      if (ok) showToast("Ninaman Downloader will ask each time a folder is chosen.", "info", 3200);
+      if (ok) showToast("BoingBoing Downloader will ask each time a folder is chosen.", "info", 3200);
     } finally {
       state.destinationSaving = false;
       el.askDestinationBtn.disabled = false;
@@ -1217,7 +1217,7 @@
       }
       state.pollFailures += 1;
       if (state.job && state.pollFailures >= 2) {
-        el.jobMessage.textContent = "Can't reach Ninaman Downloader. Retrying…";
+        el.jobMessage.textContent = "Can't reach BoingBoing Downloader. Retrying…";
         el.jobProgressDetail.textContent = payload.hint || payload.message;
       }
       const delay = Math.min(3000, Math.round(300 * Math.pow(1.7, Math.min(state.pollFailures, 6))));
@@ -1638,7 +1638,7 @@
 
   function buildLogText(job, logs) {
     const lines = [
-      "Ninaman Downloader log",
+      "BoingBoing Downloader log",
       `Job: ${job.title || "Untitled"}`,
       `URL: ${job.url || ""}`,
       `Status: ${job.status || ""}`,
@@ -2925,7 +2925,7 @@
           if (!slot.info) {
             slot.error = {
               title: "That download is no longer available",
-              message: "Ninaman Downloader doesn't have a record of this job anymore.",
+              message: "BoingBoing Downloader doesn't have a record of this job anymore.",
               hint: "Paste the link again and click Inspect to start a new download."
             };
           }
@@ -2942,7 +2942,7 @@
       }
       entry.pollFailures += 1;
       if (entry.job && entry.pollFailures >= 2 && entry.ui) {
-        entry.ui.message.textContent = "Can't reach Ninaman Downloader. Retrying…";
+        entry.ui.message.textContent = "Can't reach BoingBoing Downloader. Retrying…";
         entry.ui.progressDetail.textContent = payload.hint || payload.message;
         entry.ui.progressDetail.hidden = false;
       }
@@ -3938,9 +3938,9 @@
     } catch (err) {
       const payload = payloadFromError(err);
       showLinkAlert({
-        title: payload.title || "Ninaman Downloader isn't responding",
+        title: payload.title || "BoingBoing Downloader isn't responding",
         message: payload.message || "The local server didn't answer.",
-        hint: payload.hint || "Restart Ninaman Downloader and try again."
+        hint: payload.hint || "Restart BoingBoing Downloader and try again."
       });
     }
   }

@@ -65,25 +65,25 @@ try {
     }
     Write-Host ("Using Inno Setup: " + $iscc)
 
-    Write-Host 'Building NinamanDownloader.exe with PyInstaller ...'
-    & $venvPython -m PyInstaller 'NinamanDownloader.spec' --noconfirm --clean
+    Write-Host 'Building BoingBoingDownloader.exe with PyInstaller ...'
+    & $venvPython -m PyInstaller 'BoingBoingDownloader.spec' --noconfirm --clean
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
-    $appExe = Join-Path $root 'dist\NinamanDownloader.exe'
-    if (-not (Test-Path -LiteralPath $appExe)) { throw 'PyInstaller did not produce dist\NinamanDownloader.exe.' }
+    $appExe = Join-Path $root 'dist\BoingBoingDownloader.exe'
+    if (-not (Test-Path -LiteralPath $appExe)) { throw 'PyInstaller did not produce dist\BoingBoingDownloader.exe.' }
 
-    $iss = Join-Path $root 'installer\NinamanDownloader.iss'
+    $iss = Join-Path $root 'installer\BoingBoingDownloader.iss'
 
     Write-Host 'Compiling installer with bundled WebView2 runtime ...'
     & $iscc "/DAppVersion=$version" '/DWithWebView2' $iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed (WithWebView2).' }
-    $withSetup = Join-Path $root 'dist\NinamanDownloader-Setup-WithWebView2.exe'
-    if (-not (Test-Path -LiteralPath $withSetup)) { throw 'Inno Setup did not produce dist\NinamanDownloader-Setup-WithWebView2.exe.' }
+    $withSetup = Join-Path $root 'dist\BoingBoingDownloader-Setup-WithWebView2.exe'
+    if (-not (Test-Path -LiteralPath $withSetup)) { throw 'Inno Setup did not produce dist\BoingBoingDownloader-Setup-WithWebView2.exe.' }
 
     Write-Host 'Compiling installer without WebView2 runtime ...'
     & $iscc "/DAppVersion=$version" $iss
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed (WithoutWebView2).' }
-    $withoutSetup = Join-Path $root 'dist\NinamanDownloader-Setup-WithoutWebView2.exe'
-    if (-not (Test-Path -LiteralPath $withoutSetup)) { throw 'Inno Setup did not produce dist\NinamanDownloader-Setup-WithoutWebView2.exe.' }
+    $withoutSetup = Join-Path $root 'dist\BoingBoingDownloader-Setup-WithoutWebView2.exe'
+    if (-not (Test-Path -LiteralPath $withoutSetup)) { throw 'Inno Setup did not produce dist\BoingBoingDownloader-Setup-WithoutWebView2.exe.' }
 
     $withMb = [math]::Round((Get-Item -LiteralPath $withSetup).Length / 1MB, 1)
     $withoutMb = [math]::Round((Get-Item -LiteralPath $withoutSetup).Length / 1MB, 1)
