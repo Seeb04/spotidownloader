@@ -34,3 +34,6 @@ vendor/quickjs/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local test suite (kept on disk, not published)
+tests/
