@@ -191,19 +191,33 @@ h1 {
   background: var(--panel);
 }
 
+.carousel-track {
+  display: grid;
+}
+
 .carousel-slide {
-  display: none;
+  grid-area: 1 / 1;
   margin: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 450ms ease;
 }
 
 .carousel-slide.is-active {
-  display: block;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .carousel-slide img {
   display: block;
   width: 100%;
   height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .carousel-slide {
+    transition: none;
+  }
 }
 
 .carousel-arrow {

@@ -8,13 +8,16 @@
     next: root.querySelector(".carousel-arrow.next"),
   };
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const AUTOPLAY_MS = 5000;
+  const AUTOPLAY_MS = 3000;
   let index = 0;
   let timer = null;
 
   const show = (next) => {
     index = (next + slides.length) % slides.length;
-    slides.forEach((slide, i) => slide.classList.toggle("is-active", i === index));
+    slides.forEach((slide, i) => {
+      slide.classList.toggle("is-active", i === index);
+      slide.setAttribute("aria-hidden", i === index ? "false" : "true");
+    });
     dots.forEach((dot, i) => {
       dot.classList.toggle("is-active", i === index);
       dot.setAttribute("aria-current", i === index ? "true" : "false");
@@ -57,5 +60,6 @@
   document.addEventListener("visibilitychange", () => (document.hidden ? stop() : start()));
   reducedMotion.addEventListener?.("change", start);
 
+  show(index);
   start();
 })();
