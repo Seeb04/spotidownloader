@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import copy
+import hmac
+import os
+import secrets
 import shutil
 import tempfile
 import threading
 import time
 import traceback
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,6 +41,19 @@ MAX_BATCH_ITEMS = 5
 
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
+
+
+def _safe_download_name(value: str, fallback: str) -> str:
+    cleaned_chars = []
+    for ch in str(value or ""):
+        if ch in '\\/:*?"<>|' or ord(ch) < 32 or ord(ch) == 127:
+            cleaned_chars.append("_")
+        else:
+            cleaned_chars.append(ch)
+    cleaned = " ".join("".join(cleaned_chars).split()).strip(" .")
+    if not cleaned:
+        cleaned = fallback
+    return cleaned[:140]
 
 
 def _prepare_output_dir(raw: str | None, fallback: str) -> Path:
@@ -156,6 +173,7 @@ class JobManager:
         self._active_ids: set[str] = set()
         self._owners: dict[str, str | None] = {}
         self._finished_at: dict[str, float] = {}
+        self._download_tokens: dict[str, str] = {}
         self._job_output_root = job_output_root.resolve() if job_output_root is not None else None
         self._job_ttl_seconds = job_ttl_seconds
         self._max_active_per_client = max_active_per_client
@@ -346,6 +364,7 @@ class JobManager:
         self._jobs[job_id] = job
         self._logs[job_id] = []
         self._log_seq[job_id] = 0
+        self._download_tokens[job_id] = secrets.token_urlsafe(24)
         cancel_event = threading.Event()
         self._cancel_events[job_id] = cancel_event
         self._active_ids.add(job_id)
@@ -607,8 +626,87 @@ class JobManager:
         self._cancel_events.pop(job_id, None)
         self._owners.pop(job_id, None)
         self._finished_at.pop(job_id, None)
+        self._download_tokens.pop(job_id, None)
         if self._job_output_root is not None and job is not None:
             self._remove_job_dir(job.get("output_dir"))
+
+    def _job_files_locked(self, job: dict[str, Any]) -> list[Path] | None:
+        raw_files = job.get("files") if isinstance(job.get("files"), list) else []
+        if not raw_files:
+            return None
+        try:
+            job_dir = Path(str(job.get("output_dir") or "")).resolve()
+        except OSError:
+            return None
+        if self._job_output_root is not None:
+            root = self._job_output_root.resolve()
+            if job_dir == root or root not in job_dir.parents:
+                return None
+        resolved: list[Path] = []
+        for raw in raw_files:
+            if not isinstance(raw, str) or not raw:
+                return None
+            try:
+                candidate = Path(raw).resolve()
+            except OSError:
+                return None
+            if job_dir not in candidate.parents or not candidate.is_file():
+                return None
+            resolved.append(candidate)
+        return resolved
+
+    def _zip_download_name_locked(self, job: dict[str, Any]) -> str:
+        return f"{_safe_download_name(str(job.get('title') or 'Downloads'), 'Downloads')}.zip"
+
+    def download_payload(self, job_id: str, client_id: str | None) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._job_owned_by(job_id, client_id):
+                return None
+            job = self._jobs.get(job_id)
+            if job is None or job.get("status") != "completed":
+                return None
+            files = self._job_files_locked(job)
+            token = self._download_tokens.get(job_id)
+            if not files or not token:
+                return None
+            if len(files) == 1:
+                kind = "file"
+                filename = _safe_download_name(files[0].name, "NinamanDownloader-file")
+            else:
+                kind = "zip"
+                filename = self._zip_download_name_locked(job)
+            return {"filename": filename, "kind": kind, "count": len(files), "token": token}
+
+    def prepare_download(self, job_id: str, token: str) -> tuple[Path, str, str] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.get("status") != "completed":
+                return None
+            stored = self._download_tokens.get(job_id)
+            if not stored or not isinstance(token, str) or not hmac.compare_digest(stored, token):
+                return None
+            files = self._job_files_locked(job)
+            if not files:
+                return None
+            if len(files) == 1:
+                return files[0], _safe_download_name(files[0].name, "NinamanDownloader-file"), "application/octet-stream"
+            job_dir = Path(str(job.get("output_dir") or "")).resolve()
+            zip_path = job_dir / "NinamanDownloader.zip"
+            zip_name = self._zip_download_name_locked(job)
+            if not zip_path.is_file():
+                temp = job_dir / ".NinamanDownloader.zip.tmp"
+                try:
+                    with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+                        for path in files:
+                            archive.write(path, arcname=path.name)
+                    os.replace(temp, zip_path)
+                except Exception:
+                    try:
+                        temp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    return None
+            return zip_path, zip_name, "application/zip"
 
     def _remove_job_dir(self, output_dir: Any) -> None:
         if not output_dir or self._job_output_root is None:

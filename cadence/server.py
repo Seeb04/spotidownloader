@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import mimetypes
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from . import APP_NAME, __version__
 from .config import DESTINATION_CHOICES, ConfigStore
@@ -38,6 +39,15 @@ _ASSET_TYPES = {
 }
 _CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _WEB_CLIENT_EXEMPT_PATHS = ("/api/health", "/api/thumbnail")
+
+
+def _content_disposition(filename: str) -> str:
+    fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_"
+        for ch in str(filename or "download")
+    ).strip() or "download"
+    encoded = quote(str(filename or "download"), safe="")
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
 
 
 @dataclass(frozen=True)
@@ -169,6 +179,62 @@ class CadenceHandler(BaseHTTPRequestHandler):
             )
         return client_id
 
+    def _web_snapshot(self, snapshot: dict[str, Any], client_id: str | None) -> dict[str, Any]:
+        copied = copy.deepcopy(snapshot)
+        job = copied.get("job")
+        if not isinstance(job, dict):
+            return copied
+        job.pop("output_dir", None)
+        files = job.get("files")
+        if isinstance(files, list):
+            job["files"] = [Path(str(item)).name for item in files if isinstance(item, str)]
+        job.pop("download", None)
+        job_id = str(job.get("id") or "")
+        payload = self.server.manager.download_payload(job_id, client_id) if job_id else None
+        if payload is not None:
+            job["download"] = {
+                "url": f"/api/jobs/{job_id}/download?token={payload['token']}",
+                "filename": payload["filename"],
+                "kind": payload["kind"],
+                "count": payload["count"],
+            }
+        return copied
+
+    def _send_download(self, path: Path, download_name: str, content_type: str) -> None:
+        try:
+            size = path.stat().st_size
+            handle = path.open("rb")
+        except OSError as exc:
+            raise AppError(
+                "DOWNLOAD_NOT_FOUND",
+                "That download is no longer available",
+                "The file may have expired or been removed.",
+                "Start a new download from the link above.",
+                status=404,
+            ) from exc
+        with handle:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", _content_disposition(download_name))
+            origin = self._web_origin()
+            if origin is not None:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            try:
+                while True:
+                    chunk = handle.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
     def _send_bytes(self, status: int, body: bytes, content_type: str, *, cache: str = "no-store", extra_headers: dict[str, str] | None = None) -> None:
         headers = dict(extra_headers or {})
         origin = self._web_origin()
@@ -284,8 +350,14 @@ class CadenceHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
         web_config = self._web_config()
+        download_match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)/download", path)
         client_id: str | None = None
-        if web_config is not None and path.startswith("/api/") and path not in _WEB_CLIENT_EXEMPT_PATHS:
+        if (
+            web_config is not None
+            and path.startswith("/api/")
+            and path not in _WEB_CLIENT_EXEMPT_PATHS
+            and not download_match
+        ):
             client_id = self._require_web_client_id()
 
         if path in ("/", "/index.html"):
@@ -336,6 +408,22 @@ class CadenceHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, data, content_type, cache="private, max-age=600")
             return
 
+        if download_match and web_config is not None:
+            job_id = download_match.group(1)
+            token_values = query.get("token") or []
+            token = token_values[0] if token_values else ""
+            target = self.server.manager.prepare_download(job_id, token)
+            if target is None:
+                raise AppError(
+                    "DOWNLOAD_NOT_FOUND",
+                    "That download is no longer available",
+                    "The file may have expired or the link is no longer valid.",
+                    "Start a new download from the link above.",
+                    status=404,
+                )
+            self._send_download(*target)
+            return
+
         match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)", path)
         if match:
             job_id = match.group(1)
@@ -354,6 +442,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     "Start a new download from the link above.",
                     status=404,
                 )
+            if web_config is not None:
+                snapshot = self._web_snapshot(snapshot, client_id)
             self._send_json(200, {"ok": True, **snapshot})
             return
 
@@ -423,7 +513,11 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
                 )
             snapshot = self.server.manager.get_job(job["id"], after=0, client_id=client_id)
-            self._send_json(202, {"ok": True, **(snapshot or {"job": job, "logs": [], "next_after": 0})})
+            if snapshot is None:
+                snapshot = {"job": job, "logs": [], "next_after": 0}
+            if web_config is not None:
+                snapshot = self._web_snapshot(snapshot, client_id)
+            self._send_json(202, {"ok": True, **snapshot})
             return
 
         if path == "/api/jobs/batch":
@@ -440,6 +534,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     output_dir=output_dir if isinstance(output_dir, str) and output_dir.strip() else None,
                 )
             snapshots = [self.server.manager.get_job(job["id"], after=0, client_id=client_id) for job in jobs]
+            if web_config is not None:
+                snapshots = [self._web_snapshot(snapshot, client_id) for snapshot in snapshots if snapshot is not None]
             self._send_json(202, {"ok": True, "jobs": [snapshot for snapshot in snapshots if snapshot is not None]})
             return
 
@@ -486,6 +582,8 @@ class CadenceHandler(BaseHTTPRequestHandler):
                     "Start a new download from the link above.",
                     status=404,
                 )
+            if web_config is not None:
+                job = self._web_snapshot({"job": job}, client_id)["job"]
             self._send_json(200, {"ok": True, "job": job})
             return
 

@@ -1,11 +1,14 @@
 import http.client
+import io
 import json
 import shutil
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from cadence.config import ConfigStore
 from cadence.downloader import clear_inspect_cache
@@ -57,7 +60,27 @@ class WebApiTests(unittest.TestCase):
             while not self.release.is_set():
                 ctx.check_cancelled()
                 time.sleep(0.01)
-        path = Path(opts["output_dir"]) / f"{slug}.mp3"
+        out = Path(opts["output_dir"])
+        if slug.startswith("special"):
+            path = out / "Café #1's 100% Mix.mp3"
+            path.write_bytes(b"special")
+            ctx.add_file(str(path))
+            return None
+        if slug.startswith("multi"):
+            ctx.set_fields(title="Mix: Café #1 100%")
+            first = out / "Track A.mp3"
+            second = out / "Café #2's 100%.mp3"
+            first.write_bytes(b"a")
+            second.write_bytes(b"b")
+            ctx.add_file(str(first))
+            ctx.add_file(str(second))
+            return None
+        if slug.startswith("outside"):
+            outside = self.tmp / "outside.mp3"
+            outside.write_bytes(b"outside")
+            ctx.add_file(str(outside))
+            return None
+        path = out / f"{slug}.mp3"
         path.write_bytes(b"audio")
         ctx.add_file(str(path))
         return None
@@ -98,6 +121,115 @@ class WebApiTests(unittest.TestCase):
                 return payload
             time.sleep(0.02)
         self.fail(f"job did not reach {statuses}: {snapshot}")
+
+    def wait_active_empty(self, client="client-aaaa1111", timeout=4.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.manager.active_job_ids_for(client):
+                return
+            time.sleep(0.01)
+        self.fail("job stayed active")
+
+    def create_and_finish(self, slug, client="client-aaaa1111"):
+        status, _headers, _raw, payload = self.request(
+            "POST",
+            "/api/jobs",
+            {"url": f"https://example.com/watch?v={slug}", "mode": "audio", "format": "mp3"},
+            client=client,
+        )
+        self.assertEqual(status, 202)
+        job_id = payload["job"]["id"]
+        snapshot = self.wait_for_job(job_id, client=client)
+        self.wait_active_empty(client)
+        return job_id, snapshot
+
+    def test_single_file_download_headers_and_body(self):
+        job_id, snapshot = self.create_and_finish("fast")
+        job = snapshot["job"]
+        self.assertNotIn("output_dir", job)
+        self.assertEqual(job["files"], ["fast.mp3"])
+        download = job["download"]
+        self.assertEqual(download["kind"], "file")
+        self.assertEqual(download["filename"], "fast.mp3")
+        self.assertEqual(download["count"], 1)
+        self.assertTrue(download["url"].startswith(f"/api/jobs/{job_id}/download?token="))
+        self.assertGreater(len(download["url"].split("token=", 1)[1]), 10)
+
+        status, headers, raw, _payload = self.request("GET", download["url"], client=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"audio")
+        self.assertEqual(headers["content-type"], "application/octet-stream")
+        self.assertEqual(headers["content-length"], "5")
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertEqual(headers["x-content-type-options"], "nosniff")
+        self.assertIn('attachment; filename="fast.mp3"', headers["content-disposition"])
+        self.assertIn("filename*=UTF-8''fast.mp3", headers["content-disposition"])
+
+        status, headers, raw, _payload = self.request("HEAD", download["url"], client=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"")
+        self.assertEqual(headers["content-length"], "5")
+
+    def test_unicode_and_special_filenames_download_safely(self):
+        _job_id, snapshot = self.create_and_finish("special1")
+        filename = "Café #1's 100% Mix.mp3"
+        download = snapshot["job"]["download"]
+        self.assertEqual(download["filename"], filename)
+        status, headers, raw, _payload = self.request("GET", download["url"], client=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"special")
+        self.assertNotIn("\r", headers["content-disposition"])
+        self.assertNotIn("\n", headers["content-disposition"])
+        self.assertIn(f"filename*=UTF-8''{quote(filename, safe='')}", headers["content-disposition"])
+        fallback = headers["content-disposition"].split('filename="', 1)[1].split('"', 1)[0]
+        self.assertTrue(fallback.isascii())
+        self.assertNotIn("\\", fallback)
+
+    def test_multi_file_job_download_is_zip(self):
+        job_id, snapshot = self.create_and_finish("multi1")
+        job = snapshot["job"]
+        self.assertEqual(job["files"], ["Track A.mp3", "Café #2's 100%.mp3"])
+        self.assertEqual(job["detail"], "2 files ready")
+        download = job["download"]
+        self.assertEqual(download["kind"], "zip")
+        self.assertEqual(download["count"], 2)
+        self.assertEqual(download["filename"], "Mix_ Café #1 100%.zip")
+        status, headers, raw, _payload = self.request("GET", download["url"], client=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "application/zip")
+        self.assertIn(f"filename*=UTF-8''{quote('Mix_ Café #1 100%.zip', safe='')}", headers["content-disposition"])
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.assertEqual(sorted(archive.namelist()), sorted(["Track A.mp3", "Café #2's 100%.mp3"]))
+            self.assertEqual(archive.read("Track A.mp3"), b"a")
+            self.assertEqual(archive.read("Café #2's 100%.mp3"), b"b")
+
+    def test_bad_token_and_expired_download_return_404(self):
+        job_id, snapshot = self.create_and_finish("fast")
+        url = snapshot["job"]["download"]["url"]
+        tampered = url.rsplit("token=", 1)[0] + "token=not-the-token"
+        status, _headers, _raw, payload = self.request("GET", tampered, client=None)
+        self.assertEqual(status, 404)
+        self.assertEqual(payload["error"]["code"], "DOWNLOAD_NOT_FOUND")
+
+        self.assertEqual(self.manager.cleanup_expired(now=time.time() + 31), 1)
+        status, _headers, _raw, payload = self.request("GET", url, client=None)
+        self.assertEqual(status, 404)
+        self.assertEqual(payload["error"]["code"], "DOWNLOAD_NOT_FOUND")
+        status, _headers, _raw, payload = self.request("GET", f"/api/jobs/{job_id}?after=0", client="client-aaaa1111")
+        self.assertEqual(status, 404)
+        self.assertEqual(payload["error"]["code"], "JOB_NOT_FOUND")
+
+    def test_web_snapshot_hides_paths_and_rejects_outside_files(self):
+        job_id, snapshot = self.create_and_finish("fast")
+        self.assertNotIn("output_dir", snapshot["job"])
+        self.assertTrue(all("/" not in name and "\\" not in name for name in snapshot["job"]["files"]))
+        self.assertEqual(self.manager.download_payload(job_id, "client-bbbb2222"), None)
+        self.assertEqual(self.manager.prepare_download(job_id, "wrong"), None)
+
+        outside_id, outside_snapshot = self.create_and_finish("outside1")
+        self.assertNotIn("download", outside_snapshot["job"])
+        self.assertIsNone(self.manager.download_payload(outside_id, "client-aaaa1111"))
+        self.assertIsNone(self.manager.prepare_download(outside_id, "any-token"))
 
     def test_web_mode_isolates_jobs_by_client(self):
         status, _headers, _raw, payload = self.request(
